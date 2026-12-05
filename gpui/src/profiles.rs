@@ -14,6 +14,10 @@ use serde_json::{json, Value};
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct GameProfile {
+    /// Observed horizontal degrees per input count at this game's current settings.
+    /// Kept locally with the game and mouse; never sent as a device command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turnscale_gain: Option<f64>,
     #[serde(default)]
     pub dpi: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -356,5 +360,18 @@ mod tests {
         ps.set("cs2", "046d:c54d", dpi(400.0), false);
         let back: Profiles = serde_json::from_str(&serde_json::to_string(&ps).unwrap()).unwrap();
         assert_eq!(back.get("cs2", "046d:c54d").unwrap().dpi, Some(400.0));
+    }
+
+    #[test]
+    fn learned_response_stays_with_one_game_and_device_and_out_of_hid_commands() {
+        let matched = GameProfile { dpi: Some(1250.), turnscale_gain: Some(0.018), auto_apply: true, ..Default::default() };
+        let mut profiles = Profiles::default();
+        profiles.set("custom-example", "example-mouse", matched.clone(), false);
+        let saved: Profiles = serde_json::from_str(&serde_json::to_string(&profiles).unwrap()).unwrap();
+        let profile = saved.get("custom-example", "example-mouse").unwrap();
+        assert_eq!(profile, &matched);
+        assert!(saved.get("another-game", "example-mouse").is_none());
+        assert_eq!(profile.to_js(), json!({"dpi":1250., "autoApply":true}));
+        assert_eq!(serde_json::from_str::<GameProfile>("{}").unwrap().turnscale_gain, None);
     }
 }

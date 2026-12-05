@@ -279,7 +279,11 @@ impl AppView {
             .filter(|e| !(stale_polling && e.action == "pollingRate"))
             .filter_map(|e| mismatch(&new, e))
             .collect();
+        let can_retry_dpi = !old.can_restore_dpi() && new.can_restore_dpi();
         tile.status = TileStatus::Connected(new);
+        if can_retry_dpi && self.games.iter().any(|g| g.running && self.profile_for(&g.id, key).is_some_and(|p| p.auto_apply && p.turnscale_gain.is_some())) {
+            self.sync_running_profiles(cx);
+        }
         self.reset_sliders(key);
         if !differs.is_empty() {
             let text = format!("The device reports a different value for {}. The page shows what it has.", differs.join(", "));

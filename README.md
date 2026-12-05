@@ -23,14 +23,15 @@ Built with [GPUI](https://www.gpui.rs/) and Rust on top of [`@openmouse/protocol
 ## Features
 
 This local Turnscale edition adds **Games → game profile → Performance → Match sensitivity**.
-Select a reference game or enter a reference distance in cm/360°, then check the target game's current hip-fire sensitivity.
-**Save & auto-apply on launch** saves the closest supported horizontal DPI to this mouse's game profile.
-OpenMouse applies the profile while the game is running and restores the previous settings on exit.
-The panel also shows the in-game sensitivity to use if you want to keep the current DPI.
+On Windows, OpenMouse can match a game's horizontal hip-fire sensitivity from ordinary play, including games with no known conversion formula.
 
-Built-in conversions cover Counter-Strike 2, Deadlock and VALORANT with standard horizontal settings.
-On Windows the editor can read the active Steam account's saved sensitivity for CS2 and Deadlock.
-For other games it can reuse a named calibration from a local Turnscale profile or accept a known linear yaw coefficient.
+1. Choose a game that already feels right and click **Use this game as reference** in its mouse profile. Switch back to the game and look around. You can skip this step if the panel already shows your preferred reference.
+2. Open the target game's mouse profile, click **Auto-match while playing** and resume playing. Use **Games → Add game or app** to add a missing executable.
+3. OpenMouse compares the selected mouse's input with the camera rotation visible in the game window. Once several turns in both directions and at different speeds agree, it saves the closest supported horizontal DPI to the game profile. OpenMouse uses the profile when the game runs and restores the previous settings on exit.
+
+Each learning session lasts up to three minutes. Frames are processed in memory and discarded. If the window cannot be captured or the turns do not produce a consistent result, the session ends without saving a match. Learn again if you change the game's look settings.
+
+The calculator also supports direct conversions for Counter-Strike 2, Deadlock and VALORANT with standard horizontal settings, importing saved Steam sensitivity for CS2 and Deadlock on Windows. It accepts existing Turnscale calibrations and a manually specified reference distance in cm/360°.
 
 - **100+ Gaming Mice & Keyboards** - Powered by [`@openmouse/protocol`](https://github.com/OpenMouse-Project/mouse-protocol) (109+ mouse drivers) and [`@openmouse/keyboard-protocol`](https://github.com/OpenMouse-Project/keyboard-protocol), covering DPI stages, polling rate, lift-off distance, motion sync, macros, button remapping, onboard profiles, HE actuation / rapid trigger, and lighting.
 - **Native Performance** - GPU-accelerated Rust UI via GPUI with direct native HID access and an embedded QuickJS driver runtime. No Electron, no background bloat.

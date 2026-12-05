@@ -4537,6 +4537,7 @@ dependencies = [
  "serde_json",
  "sysinfo 0.39.6",
  "tray-icon",
+ "windows 0.62.2",
  "windows-sys 0.61.2",
  "winreg 0.52.0",
  "winres",

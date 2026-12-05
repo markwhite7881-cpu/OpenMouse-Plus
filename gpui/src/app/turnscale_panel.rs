@@ -5,6 +5,10 @@ use crate::hid::DpiBounds;
 use crate::turnscale::{distance, match_dpi, yaw};
 use crate::turnscale_import::Calibration;
 use gpui_kit::component::input::{Input, InputEvent};
+use std::sync::Arc;
+
+mod learning;
+pub(super) use learning::MatchPage;
 
 const SOURCES: [(&str, &str); 3] = [
     ("counter-strike-2", "CS2"),
@@ -70,13 +74,14 @@ struct Reference {
 
 pub(super) struct MatchEditor {
     pub(super) target: (String, String),
+    advanced: bool,
     /// None selects direct physical distance.
     source: Option<usize>,
     references: Vec<Reference>,
     reference_cm: Field,
     target_sensitivity: Field,
     target_steam: Option<f64>,
-    target_calibration: Option<Calibration>,
+    target_calibration: Option<Arc<Calibration>>,
     manual_yaw: Field,
 }
 
@@ -227,10 +232,89 @@ fn eligibility<'a>(
 }
 
 impl AppView {
-    fn open_turnscale(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn reference_dpi(
+        &self,
+        id: &str,
+        device: &str,
+        readout: &DeviceReadout,
+    ) -> (Option<f64>, &'static str) {
+        let profile = self.profile_for(id, device);
+        if self.profile_inflight.iter().any(|(_, d)| d == device) {
+            return (None, "Waiting for the game profile switch.");
+        }
+        let owners: Vec<_> = self
+            .profile_overrides
+            .iter()
+            .filter(|p| p.device == device)
+            .collect();
+        let live = readout.dpi.filter(|v| {
+            readout.settings_ready && readout.values_verified && v.is_finite() && *v > 0.
+        });
+        if let [owner] = owners.as_slice() {
+            if owner.game_id == id {
+                return (live, "Active reference game");
+            }
+        }
+        if profile.as_ref().is_some_and(changes_dpi_stages) {
+            return (
+                None,
+                "Enter the active DPI stage used in the reference game.",
+            );
+        }
+        if let Some(profile) = profile.filter(|p| p.dpi.is_some()) {
+            if !profile.auto_apply {
+                return (None, "This profile applies manually. Enter the DPI you used, or learn the reference in that game.");
+            }
+            if owners.is_empty() || !self.games.iter().any(|g| g.id == id && g.running) {
+                return (
+                    profile.dpi.filter(|v| v.is_finite() && *v > 0.),
+                    "Automatic game profile",
+                );
+            }
+        }
+        if !owners.is_empty() {
+            return (
+                None,
+                "Another game controls this mouse. Choose a reference or learn it in the game.",
+            );
+        }
+        match live {
+            Some(dpi) => (Some(dpi), "Desktop mouse DPI"),
+            None => (None, "Enter the mouse DPI used in the reference game."),
+        }
+    }
+
+    fn default_reference(
+        &self,
+        target: &(String, String),
+        readout: &DeviceReadout,
+    ) -> Option<(Option<usize>, f64)> {
+        if let Some(cm) = self
+            .settings
+            .turnscale_reference_cm
+            .filter(|v| v.is_finite() && *v > 0.)
+        {
+            return Some((None, cm));
+        }
+        let sources = self.turnscale_page.as_ref()?.sources.as_ref()?;
+        SOURCES.iter().enumerate().find_map(|(i, &(id, _))| {
+            if id == target.0 {
+                return None;
+            }
+            let dpi = self.reference_dpi(id, &target.1, readout).0?;
+            Some((Some(i), distance(dpi, sources.steam[i]?, yaw(id)?)?))
+        })
+    }
+
+    fn open_turnscale(&mut self, advanced: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(target) = self.editing_profile() else {
             return;
         };
+        if let Some(editor) = self.turnscale.as_mut().filter(|e| e.target == target) {
+            editor.advanced = advanced;
+            cx.notify();
+            return;
+        }
         let Some(tile) = self
             .profile_target()
             .and_then(|i| self.devices.tiles.get(i))
@@ -241,56 +325,47 @@ impl AppView {
         let Ok((readout, _)) = eligibility(tile, target_profile.as_ref()) else {
             return;
         };
-        let live_dpi = readout.dpi.filter(|_| readout.values_verified);
+        let Some(sources) = self
+            .turnscale_page
+            .as_ref()
+            .and_then(|p| p.sources.as_ref())
+        else {
+            return;
+        };
         let mut references = Vec::new();
         let mut target_steam = None;
-        for (id, label) in SOURCES {
-            let source_profile = self.profile_for(id, &target.1);
-            let source_uses_stages = source_profile.as_ref().is_some_and(changes_dpi_stages);
-            let live_dpi = live_dpi.filter(|_| !source_uses_stages);
-            let saved = source_profile
-                .filter(|_| !source_uses_stages)
-                .and_then(|p| p.dpi)
-                .filter(|v| v.is_finite() && *v > 0.);
-            let sensitivity = crate::turnscale_steam::sensitivity(id);
+        for (i, (id, _)) in SOURCES.into_iter().enumerate() {
+            let (dpi, origin) = self.reference_dpi(id, &target.1, readout);
+            let sensitivity = sources.steam[i];
             if target.0 == id {
                 target_steam = sensitivity;
             }
-            let mut origin = match (saved, live_dpi) {
-                (Some(v), _) => format!("Saved {label} mouse profile · {v} DPI"),
-                (None, Some(v)) => format!("Connected mouse · {v} DPI"),
-                _ if source_uses_stages => {
-                    "Enter the active DPI stage used in the reference game.".to_owned()
-                }
-                _ => "Enter the mouse DPI used in the reference game.".to_owned(),
-            };
+            let mut origin = dpi
+                .map(|v| format!("{origin} · {v} DPI"))
+                .unwrap_or_else(|| origin.to_owned());
             if let Some(s) = sensitivity {
                 origin.push_str(&format!(" · Steam sensitivity {s}"));
             }
             references.push(Reference {
                 game: id,
-                dpi: Field::new(saved.or(live_dpi), window, cx),
+                dpi: Field::new(dpi, window, cx),
                 sensitivity: Field::new(sensitivity, window, cx),
                 origin,
             });
         }
-        let calibration = if yaw(&target.0).is_none() {
-            crate::turnscale_import::calibration(&self.game_name(&target.0))
-        } else {
-            None
-        };
+        let calibration = sources.calibration.clone();
         let target_sens = target_steam.or_else(|| calibration.as_ref().map(|c| c.sens));
         let last_cm = self
             .settings
             .turnscale_reference_cm
             .filter(|cm| cm.is_finite() && *cm > 0.);
-        let source = if last_cm.is_some() {
-            None
-        } else {
-            SOURCES.iter().position(|(id, _)| *id != target.0)
-        };
+        let source = self
+            .default_reference(&target, readout)
+            .map(|(index, _)| index)
+            .unwrap_or_else(|| SOURCES.iter().position(|(id, _)| *id != target.0));
         self.turnscale = Some(MatchEditor {
             target,
+            advanced,
             source,
             references,
             reference_cm: Field::new(last_cm, window, cx),
@@ -306,8 +381,7 @@ impl AppView {
         let Some(editor) = &self.turnscale else {
             return;
         };
-        let Some((game, device)) = self.editing_profile().filter(|pair| pair == &editor.target)
-        else {
+        let Some(target) = self.editing_profile().filter(|pair| pair == &editor.target) else {
             return;
         };
         let Some(tile) = self
@@ -316,16 +390,34 @@ impl AppView {
         else {
             return;
         };
-        let profile = self.profile_for(&game, &device);
-        let Ok((readout, limits)) = eligibility(tile, profile.as_ref()) else {
+        let profile = self.profile_for(&target.0, &target.1);
+        let Ok((_, limits)) = eligibility(tile, profile.as_ref()) else {
+            return;
+        };
+        let Some(result) = editor.preview(limits, cx) else {
+            return;
+        };
+        self.store_match(&target, result, None, cx);
+    }
+
+    fn store_match(
+        &mut self,
+        target: &(String, String),
+        result: Match,
+        gain: Option<f64>,
+        cx: &mut Context<Self>,
+    ) {
+        let (game, device) = target;
+        let profile = self.profile_for(game, device);
+        let Some(tile) = self.devices.tiles.iter().find(|t| &t.key == device) else {
+            return;
+        };
+        let Ok((readout, _)) = eligibility(tile, profile.as_ref()) else {
             return;
         };
         if !readout.values_verified {
             return;
         }
-        let Some(result) = editor.preview(limits, cx) else {
-            return;
-        };
         let x = result.dpi;
         let saved_y = profile.as_ref().and_then(|p| p.dpi_y);
         // An explicit profile Y remains independent. For a new profile inherit
@@ -338,29 +430,37 @@ impl AppView {
                 (!has_x_override && (has_split || self.devices.unlinked_axes)).then_some(live_y)
             })
         } else {
-            None
+            saved_y
         };
         if let Err(error) = self.try_edit_profile(
-            &game,
-            &device,
+            game,
+            device,
             |p| {
                 p.dpi = Some(x);
                 p.dpi_y = y;
+                p.turnscale_gain = gain;
                 p.auto_apply = true;
             },
             cx,
         ) {
-            self.show_toast(format!("Could not save the DPI profile: {error}"), true, cx);
+            self.match_notice(format!("Could not save the DPI profile: {error}"), true, cx);
             return;
         }
-        self.settings.turnscale_reference_cm = Some(result.requested);
-        self.settings.save();
+        let reference_error = self.save_reference(result.requested).err();
         self.turnscale = None;
-        self.show_toast(
-            format!("{} will use {x:.0} DPI on launch.", self.game_name(&game)),
-            false,
-            cx,
-        );
+        let applying = gain.is_some() && self.apply_learned_profile(game, device, cx);
+        let game_name = self.game_name(game);
+        let mut saved = format!("Saved {x:.0} DPI · {:.2} cm/360°.", result.achieved);
+        if let Some(error) = &reference_error {
+            saved.push_str(&format!(" Could not save the default reference: {error}"));
+        }
+        let text = if applying {
+            self.track_live_match(saved.clone());
+            format!("{saved} Applying to {game_name}.")
+        } else {
+            format!("{saved} The profile will apply on the next launch of {game_name}.")
+        };
+        self.match_notice(text, reference_error.is_some(), cx);
     }
 
     pub(super) fn render_turnscale(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -386,11 +486,25 @@ impl AppView {
             Ok(device) => device,
             Err(reason) => return card.child(note(reason.into())).into_any_element(),
         };
+        let automatic = cfg!(windows);
+        if automatic {
+            card = self.render_auto_match(card, &target, readout, bounds, profile.as_ref(), cx);
+            if self
+                .turnscale_page
+                .as_ref()
+                .is_some_and(|p| p.is_learning())
+            {
+                return card.into_any_element();
+            }
+        }
         let Some(editor) = self
             .turnscale
             .as_ref()
             .filter(|editor| editor.target == target)
         else {
+            if automatic {
+                return card.into_any_element();
+            }
             return card
                 .child(note(
                     "Match the mouse travel for one horizontal 360° turn at hip fire.".into(),
@@ -400,9 +514,14 @@ impl AppView {
                         Button::new("turnscale-open")
                             .compact()
                             .label("Calculate DPI")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.open_turnscale(window, cx)),
-                            ),
+                            .disabled(
+                                self.turnscale_page
+                                    .as_ref()
+                                    .is_none_or(|p| p.sources.is_none()),
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_turnscale(true, window, cx)
+                            })),
                     ),
                 )
                 .into_any_element();
@@ -451,6 +570,9 @@ impl AppView {
             {
                 card = card.child(note(format!("Last saved reference · {cm:.2} cm/360°")));
             }
+        }
+        if automatic && !editor.advanced {
+            return card.into_any_element();
         }
         let target_label = format!(
             "{} · current hip-fire sensitivity",

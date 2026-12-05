@@ -22,6 +22,11 @@ pub mod proc;
 pub mod tray;
 pub mod profiles;
 mod turnscale;
+mod turnscale_auto;
+mod turnscale_capture;
+mod turnscale_vision;
+#[cfg(windows)]
+mod turnscale_wgc;
 mod turnscale_import;
 mod turnscale_steam;
 pub mod settings;

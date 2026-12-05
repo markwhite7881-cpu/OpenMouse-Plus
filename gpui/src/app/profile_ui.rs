@@ -272,9 +272,24 @@ impl AppView {
         self.sync_profiles(Some(&name), cx);
     }
 
+    pub(super) fn can_switch_profile(&self, game: &str, device: &str, profile: &crate::profiles::GameProfile) -> bool {
+        let learned = profile.turnscale_gain.is_some();
+        if learned && !self.devices.tiles.iter().any(|tile| tile.key == device && matches!(&tile.status, TileStatus::Connected(r) if r.can_restore_dpi())) {
+            return false;
+        }
+        let busy_with_other = |owner: &str, key: &str| {
+            key == device && owner != game && (learned || self.profile_for(owner, key).is_some_and(|p| p.turnscale_gain.is_some()))
+        };
+        !self.profile_overrides.iter().any(|o| busy_with_other(&o.game_id, &o.device))
+            && !self.profile_inflight.iter().any(|(g, d)| busy_with_other(g, d))
+    }
+
     /// Pushes a profile to one connected device. `auto` marks a launch-triggered
     /// apply, which remembers the pre-game settings to restore on close.
     pub(super) fn apply_profile(&mut self, game_id: &str, device: &str, profile: crate::profiles::GameProfile, auto: bool, cx: &mut Context<Self>) {
+        if auto && !self.can_switch_profile(game_id, device, &profile) {
+            return;
+        }
         let wants_buttons = auto
             && profile.controls.keys().any(|id| id.starts_with(ONBOARD_BUTTON));
         if !wants_buttons {
@@ -294,6 +309,7 @@ impl AppView {
             let _ = view.update(cx, |v: &mut Self, cx| {
                 v.profile_inflight.retain(|p| p != &pair);
                 if !v.games.iter().any(|g| g.id == game_id && g.running) {
+                    v.report_live_match(&game_id, &device, None, None, cx);
                     v.sync_running_profiles(cx);
                     return;
                 }
@@ -316,6 +332,12 @@ impl AppView {
             self.announce("Connect this device to apply a profile.".into(), true, auto, cx);
             return;
         };
+        // An onboard-button snapshot may have been read asynchronously since
+        // apply_profile checked. Recheck immediately before saving the restore.
+        if auto && !self.can_switch_profile(game_id, device, &profile) {
+            self.report_live_match(game_id, device, None, None, cx);
+            return;
+        }
         let name = self.game_name(game_id);
         let described = profile.describe();
         let override_ = if auto {
@@ -359,6 +381,7 @@ impl AppView {
                     .as_ref()
                     .and_then(|_| r.tabs.lighting.as_ref().and_then(snapshot_lighting));
                 crate::profiles::GameProfile {
+                    turnscale_gain: None,
                     dpi: profile.dpi.and(r.dpi),
                     // Some drivers write both axes when the profile supplies only X.
                     // Preserve the actual desktop Y so restoration also works after
@@ -416,6 +439,8 @@ impl AppView {
                 let restored = restoring && matches!(result, Ok(Ok(_)));
                 match result {
                     Ok(Ok(applied)) => {
+                        let active_dpi = applied.get("dpi").and_then(|d| d.as_f64()).filter(|_| running);
+                        v.report_live_match(&game_id, &key, active_dpi, None, cx);
                         for (field, action) in [
                             ("dpi", "dpi"),
                             ("pollingRateHz", "pollingRate"),
@@ -428,7 +453,9 @@ impl AppView {
                         }
                         // Only take over once the write is confirmed to have landed.
                         if let Some(o) = override_.filter(|_| running) {
-                            v.profile_overrides.push(o);
+                            if !v.profile_overrides.iter().any(|p| p.game_id == o.game_id && p.device == o.device) {
+                                v.profile_overrides.push(o);
+                            }
                         }
                         if restoring {
                             crate::profiles::set_restore(&key, None);
@@ -441,10 +468,12 @@ impl AppView {
                     }
                     Ok(Err(error)) => {
                         let problem = crate::write_safety::problem(&error);
+                        v.report_live_match(&game_id, &key, None, Some(&problem), cx);
                         v.announce(format!("Couldn't apply \"{name}\" profile. {problem}"), true, overlay, cx);
                     }
                     Err(_) => {
                         let problem = crate::write_safety::problem("device runtime stopped");
+                        v.report_live_match(&game_id, &key, None, Some(&problem), cx);
                         v.announce(format!("Couldn't apply \"{name}\" profile. {problem}"), true, overlay, cx);
                     }
                 }
@@ -476,6 +505,7 @@ impl AppView {
         next.set(game_id, device, profile, heir);
         next.try_save()?;
         self.profiles = next;
+        self.profile_changed_during_match(game_id, device, cx);
         cx.notify();
         Ok(())
     }

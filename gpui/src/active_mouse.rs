@@ -1,6 +1,7 @@
 //! Follows the physical mouse last moved, clicked or scrolled (used by the
 //! system tray battery readout and the OBS overlay). No pointer coordinates or
-//! button history are retained; only its USB identity is kept.
+//! button history are retained. During a Turnscale measurement, the same
+//! listener also forwards relative motion to the foreground game's sampler.
 use futures::channel::mpsc;
 use std::sync::Mutex;
 
@@ -129,20 +130,32 @@ mod win {
                 let mut input = RAWINPUT::default();
                 let mut length = size_of::<RAWINPUT>() as u32;
                 let read = GetRawInputData(lparam as HRAWINPUT, RID_INPUT, (&mut input as *mut RAWINPUT).cast(), &mut length, size_of::<RAWINPUTHEADER>() as u32);
-                if read != u32::MAX && read >= size_of::<RAWINPUTHEADER>() as u32 && input.header.dwType == RIM_TYPEMOUSE && !input.header.hDevice.is_null() {
+                if read != u32::MAX && read >= size_of::<RAWINPUT>() as u32 && input.header.dwType == RIM_TYPEMOUSE {
                     let mouse = input.data.mouse;
-                    // Empty reports and injected events do not switch devices.
-                    if mouse.lLastX != 0 || mouse.lLastY != 0 || mouse.Anonymous.Anonymous.usButtonFlags != 0 {
+                    let flags = mouse.Anonymous.Anonymous.usButtonFlags;
+                    if mouse.lLastX != 0 || mouse.lLastY != 0 || flags != 0 {
                         let handle = input.header.hDevice as usize;
-                        if LAST_HANDLE.with(|h| h.replace(handle) != handle) {
-                            let key = NAMES.with(|names| names.borrow_mut().entry(handle).or_insert_with(|| name_for(input.header.hDevice)).clone());
-                            set_last(Some(key.unwrap_or_default()));
+                        // Outside a measurement, retain the cached fast path.
+                        let listening = crate::turnscale_capture::listening();
+                        let switched = handle != 0 && LAST_HANDLE.with(|h| h.replace(handle) != handle);
+                        if switched || listening {
+                            NAMES.with(|names| {
+                                let mut names = names.borrow_mut();
+                                let key = if handle == 0 { None } else {
+                                    names.entry(handle).or_insert_with(|| name_for(input.header.hDevice)).as_deref()
+                                };
+                                if listening {
+                                    crate::turnscale_capture::raw_mouse(handle, key, mouse.usFlags & MOUSE_MOVE_ABSOLUTE == 0, mouse.lLastX, mouse.lLastY, flags);
+                                }
+                                if switched { set_last(Some(key.unwrap_or_default().to_owned())); }
+                            });
                         }
                     }
                 }
             }
             WM_INPUT_DEVICE_CHANGE if wparam == GIDC_REMOVAL as usize => {
                 let handle = lparam as usize;
+                crate::turnscale_capture::removed_mouse(handle);
                 let removed = NAMES.with(|names| names.borrow_mut().remove(&handle)).flatten();
                 if LAST_HANDLE.with(|h| h.get() == handle) {
                     LAST_HANDLE.with(|h| h.set(0));

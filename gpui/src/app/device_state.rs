@@ -198,6 +198,11 @@ pub(super) struct DeviceReadout {
 }
 
 impl DeviceReadout {
+    pub(super) fn can_restore_dpi(&self) -> bool {
+        let valid = |dpi: Option<f64>| dpi.is_some_and(|v| v.is_finite() && v > 0.);
+        self.settings_ready && self.values_verified && valid(self.dpi) && (!self.separate_axes || valid(self.dpi_y))
+    }
+
     pub(super) fn status_banner_text(&self) -> Option<String> {
         if let Some(note) = self.status_note.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             return Some(note.to_string());

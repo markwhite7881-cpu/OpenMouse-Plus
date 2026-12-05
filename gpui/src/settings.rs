@@ -366,11 +366,13 @@ impl Settings {
     }
 
     pub fn save(&self) {
-        let Some(path) = settings_path() else {
-            return;
-        };
+        let _ = self.try_save();
+    }
+
+    pub fn try_save(&self) -> std::io::Result<()> {
+        let path = settings_path().ok_or_else(|| std::io::Error::other("No user configuration directory"))?;
         if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            std::fs::create_dir_all(parent)?;
         }
         let stored = StoredSettings {
             dynamic_hex: self.dynamic_hex.map(|(r, g, b)| [r, g, b]),
@@ -411,9 +413,7 @@ impl Settings {
             turnscale_reference_cm: self.turnscale_reference_cm,
             auto_check_updates: self.auto_check_updates,
         };
-        if let Ok(text) = serde_json::to_string_pretty(&stored) {
-            let _ = write_atomic(&path, &text);
-        }
+        write_atomic(&path, &serde_json::to_string_pretty(&stored)?)
     }
 }
 

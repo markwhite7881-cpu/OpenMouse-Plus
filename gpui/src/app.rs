@@ -161,6 +161,7 @@ pub struct AppView {
     /// The device being edited on the profile screen (None: the first connected).
     profile_device: Option<String>,
     turnscale: Option<turnscale_panel::MatchEditor>,
+    turnscale_page: Option<turnscale_panel::MatchPage>,
     toast: Option<Toast>,
     toast_seq: u64,
     /// A risky change waiting for the user's answer.
@@ -317,6 +318,7 @@ impl AppView {
             profile_inflight: Vec::new(),
             profile_device: None,
             turnscale: None,
+            turnscale_page: None,
             toast: None,
             toast_seq: 0,
             confirm: None,
@@ -526,6 +528,7 @@ impl Default for AppView {
             profile_inflight: Vec::new(),
             profile_device: None,
             turnscale: None,
+            turnscale_page: None,
             toast: None,
             toast_seq: 0,
             confirm: None,
@@ -962,11 +965,7 @@ impl AppView {
 
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(editor) = &self.turnscale {
-            if self.editing_profile().as_ref() != Some(&editor.target) {
-                self.turnscale = None;
-            }
-        }
+        self.ensure_turnscale_page(cx);
         if self.page == Page::Games && self.profile_editor.is_some() {
             if let Some(target) = self.profile_target() {
                 self.devices.selected = target;
