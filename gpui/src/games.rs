@@ -9,6 +9,10 @@ use serde::{Deserialize, Serialize};
 
 pub mod custom;
 mod install_scan;
+#[cfg(windows)]
+pub(crate) use install_scan::steam_client_roots;
+#[cfg(any(windows, test))]
+pub(crate) use install_scan::vdf;
 pub mod running_apps;
 
 /// One catalog entry, mirroring the TS `Game` interface.

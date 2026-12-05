@@ -1,0 +1,563 @@
+//! Match horizontal hip-fire travel through the selected game's mouse profile.
+
+use super::*;
+use crate::hid::DpiBounds;
+use crate::turnscale::{distance, match_dpi, yaw};
+use crate::turnscale_import::Calibration;
+use gpui_kit::component::input::{Input, InputEvent};
+
+const SOURCES: [(&str, &str); 3] = [
+    ("counter-strike-2", "CS2"),
+    ("deadlock", "Deadlock"),
+    ("valorant", "VALORANT"),
+];
+
+struct Field {
+    input: Entity<InputState>,
+    _change: Subscription,
+}
+
+impl Field {
+    fn new(value: Option<f64>, window: &mut Window, cx: &mut Context<AppView>) -> Self {
+        let text = value.map(|v| v.to_string()).unwrap_or_default();
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(text));
+        let change = cx.subscribe(&input, |_: &mut AppView, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        });
+        Self {
+            input,
+            _change: change,
+        }
+    }
+
+    fn number(&self, cx: &App) -> Option<f64> {
+        let value = self
+            .input
+            .read(cx)
+            .value()
+            .trim()
+            .replace(',', ".")
+            .parse::<f64>()
+            .ok()?;
+        (value.is_finite() && value > 0.).then_some(value)
+    }
+
+    fn render(&self, label: &str, cx: &App) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .min_w(px(116.))
+            .flex_1()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(label.to_owned()),
+            )
+            .child(Input::new(&self.input).small())
+    }
+}
+
+struct Reference {
+    game: &'static str,
+    dpi: Field,
+    sensitivity: Field,
+    origin: String,
+}
+
+pub(super) struct MatchEditor {
+    pub(super) target: (String, String),
+    /// None selects direct physical distance.
+    source: Option<usize>,
+    references: Vec<Reference>,
+    reference_cm: Field,
+    target_sensitivity: Field,
+    target_steam: Option<f64>,
+    target_calibration: Option<Calibration>,
+    manual_yaw: Field,
+}
+
+struct Match {
+    dpi: f64,
+    requested: f64,
+    achieved: f64,
+}
+
+impl MatchEditor {
+    fn reference_distance(&self, cx: &App) -> Option<f64> {
+        match self.source {
+            Some(i) => {
+                let source = self.references.get(i)?;
+                distance(
+                    source.dpi.number(cx)?,
+                    source.sensitivity.number(cx)?,
+                    yaw(source.game)?,
+                )
+            }
+            None => self.reference_cm.number(cx),
+        }
+    }
+
+    fn target_yaw(&self, cx: &App) -> Option<f64> {
+        yaw(&self.target.0)
+            .or_else(|| self.target_calibration.as_ref().map(|c| c.yaw))
+            .or_else(|| self.manual_yaw.number(cx))
+    }
+
+    fn preview(&self, limits: &DpiBounds, cx: &App) -> Option<Match> {
+        let requested = self.reference_distance(cx)?;
+        let sensitivity = self.target_sensitivity.number(cx)?;
+        let yaw = self.target_yaw(cx)?;
+        hardware_match(requested, sensitivity, yaw, limits)
+    }
+}
+
+fn hardware_match(requested: f64, sensitivity: f64, yaw: f64, limits: &DpiBounds) -> Option<Match> {
+    let (dpi, achieved) = if limits.options.is_empty() {
+        match_dpi(
+            requested,
+            sensitivity,
+            yaw,
+            limits.min,
+            limits.max,
+            limits.step,
+        )?
+    } else {
+        // Some Logitech sensors expose a sparse list with changing increments.
+        limits
+            .options
+            .iter()
+            .copied()
+            .filter(|d| *d >= limits.min && *d <= limits.max)
+            .filter_map(|d| Some((d, distance(d, sensitivity, yaw)?)))
+            .min_by(|(_, a), (_, b)| (a - requested).abs().total_cmp(&(b - requested).abs()))?
+    };
+    Some(Match {
+        dpi,
+        requested,
+        achieved,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{changes_dpi_stages, distance, hardware_match, DpiBounds};
+
+    #[test]
+    fn matches_a_supported_stage_and_preserves_measured_travel_error() {
+        let bounds = DpiBounds {
+            min: 400.,
+            max: 3200.,
+            step: 50.,
+            options: vec![400., 1600., 3200.],
+        };
+        let requested = distance(1200., 1., 0.022).unwrap();
+        let matched = hardware_match(requested, 1., 0.022, &bounds).unwrap();
+        assert_eq!(matched.dpi, 1600.);
+        assert!((matched.achieved / requested - 0.75).abs() < 1e-10);
+    }
+
+    #[test]
+    fn detects_either_axis_of_a_stage_override() {
+        for id in [
+            "perf.dpiStage",
+            "perf.cpi.x.0",
+            "perf.cpi.y.0",
+            "perf.stage.y.1",
+        ] {
+            let mut p = crate::profiles::GameProfile::default();
+            p.controls.insert(id.into(), serde_json::json!(400));
+            assert!(changes_dpi_stages(&p));
+        }
+    }
+}
+
+fn changes_dpi_stages(profile: &crate::profiles::GameProfile) -> bool {
+    profile.controls.keys().any(|id| {
+        matches!(id.as_str(), "perf.dpiStage" | "perf.stageCount")
+            || [
+                "perf.stage.x.",
+                "perf.stage.y.",
+                "perf.cpi.x.",
+                "perf.cpi.y.",
+            ]
+            .iter()
+            .any(|prefix| id.starts_with(prefix))
+    })
+}
+
+fn eligibility<'a>(
+    tile: &'a Tile,
+    profile: Option<&crate::profiles::GameProfile>,
+) -> Result<(&'a DeviceReadout, &'a DpiBounds), &'static str> {
+    let TileStatus::Connected(readout) = &tile.status else {
+        return Err("Connect this mouse to match its DPI.");
+    };
+    if !readout.settings_ready {
+        return Err("Wake the mouse to read its DPI settings.");
+    }
+    if tile.keyboard || !tile.key.starts_with("mock:") && !readout.can_set_dpi {
+        return Err("This device driver cannot write a game profile’s DPI.");
+    }
+    // Stage overrides run after the direct DPI write in applyGameProfile.
+    if profile.is_some_and(changes_dpi_stages) {
+        return Err(
+            "This profile sets its own DPI stages. Use its stage controls to set the active DPI.",
+        );
+    }
+    let limits = readout
+        .controls
+        .as_ref()
+        .map(|c| &c.dpi)
+        .filter(|d| {
+            d.min.is_finite()
+                && d.max.is_finite()
+                && d.min > 0.
+                && d.max >= d.min
+                && (!d.options.is_empty() || d.step.is_finite() && d.step > 0.)
+        })
+        .ok_or("The driver did not report a usable DPI range.")?;
+    if !readout.dpi.is_some_and(|dpi| dpi.is_finite() && dpi > 0.) {
+        return Err("This mouse did not report its current DPI.");
+    }
+    Ok((readout, limits))
+}
+
+impl AppView {
+    fn open_turnscale(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.editing_profile() else {
+            return;
+        };
+        let Some(tile) = self
+            .profile_target()
+            .and_then(|i| self.devices.tiles.get(i))
+        else {
+            return;
+        };
+        let target_profile = self.profile_for(&target.0, &target.1);
+        let Ok((readout, _)) = eligibility(tile, target_profile.as_ref()) else {
+            return;
+        };
+        let live_dpi = readout.dpi.filter(|_| readout.values_verified);
+        let mut references = Vec::new();
+        let mut target_steam = None;
+        for (id, label) in SOURCES {
+            let source_profile = self.profile_for(id, &target.1);
+            let source_uses_stages = source_profile.as_ref().is_some_and(changes_dpi_stages);
+            let live_dpi = live_dpi.filter(|_| !source_uses_stages);
+            let saved = source_profile
+                .filter(|_| !source_uses_stages)
+                .and_then(|p| p.dpi)
+                .filter(|v| v.is_finite() && *v > 0.);
+            let sensitivity = crate::turnscale_steam::sensitivity(id);
+            if target.0 == id {
+                target_steam = sensitivity;
+            }
+            let mut origin = match (saved, live_dpi) {
+                (Some(v), _) => format!("Saved {label} mouse profile · {v} DPI"),
+                (None, Some(v)) => format!("Connected mouse · {v} DPI"),
+                _ if source_uses_stages => {
+                    "Enter the active DPI stage used in the reference game.".to_owned()
+                }
+                _ => "Enter the mouse DPI used in the reference game.".to_owned(),
+            };
+            if let Some(s) = sensitivity {
+                origin.push_str(&format!(" · Steam sensitivity {s}"));
+            }
+            references.push(Reference {
+                game: id,
+                dpi: Field::new(saved.or(live_dpi), window, cx),
+                sensitivity: Field::new(sensitivity, window, cx),
+                origin,
+            });
+        }
+        let calibration = if yaw(&target.0).is_none() {
+            crate::turnscale_import::calibration(&self.game_name(&target.0))
+        } else {
+            None
+        };
+        let target_sens = target_steam.or_else(|| calibration.as_ref().map(|c| c.sens));
+        let last_cm = self
+            .settings
+            .turnscale_reference_cm
+            .filter(|cm| cm.is_finite() && *cm > 0.);
+        let source = if last_cm.is_some() {
+            None
+        } else {
+            SOURCES.iter().position(|(id, _)| *id != target.0)
+        };
+        self.turnscale = Some(MatchEditor {
+            target,
+            source,
+            references,
+            reference_cm: Field::new(last_cm, window, cx),
+            target_sensitivity: Field::new(target_sens, window, cx),
+            target_steam,
+            target_calibration: calibration,
+            manual_yaw: Field::new(None, window, cx),
+        });
+        cx.notify();
+    }
+
+    fn save_turnscale(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = &self.turnscale else {
+            return;
+        };
+        let Some((game, device)) = self.editing_profile().filter(|pair| pair == &editor.target)
+        else {
+            return;
+        };
+        let Some(tile) = self
+            .profile_target()
+            .and_then(|i| self.devices.tiles.get(i))
+        else {
+            return;
+        };
+        let profile = self.profile_for(&game, &device);
+        let Ok((readout, limits)) = eligibility(tile, profile.as_ref()) else {
+            return;
+        };
+        if !readout.values_verified {
+            return;
+        }
+        let Some(result) = editor.preview(limits, cx) else {
+            return;
+        };
+        let x = result.dpi;
+        let saved_y = profile.as_ref().and_then(|p| p.dpi_y);
+        // An explicit profile Y remains independent. For a new profile inherit
+        // the current Y if the hardware already has independent axis values.
+        let y = if readout.separate_axes {
+            saved_y.or_else(|| {
+                let live_y = readout.dpi_y?;
+                let has_x_override = profile.as_ref().is_some_and(|p| p.dpi.is_some());
+                let has_split = readout.dpi.is_some_and(|x| (live_y - x).abs() >= 0.5);
+                (!has_x_override && (has_split || self.devices.unlinked_axes)).then_some(live_y)
+            })
+        } else {
+            None
+        };
+        if let Err(error) = self.try_edit_profile(
+            &game,
+            &device,
+            |p| {
+                p.dpi = Some(x);
+                p.dpi_y = y;
+                p.auto_apply = true;
+            },
+            cx,
+        ) {
+            self.show_toast(format!("Could not save the DPI profile: {error}"), true, cx);
+            return;
+        }
+        self.settings.turnscale_reference_cm = Some(result.requested);
+        self.settings.save();
+        self.turnscale = None;
+        self.show_toast(
+            format!("{} will use {x:.0} DPI on launch.", self.game_name(&game)),
+            false,
+            cx,
+        );
+    }
+
+    pub(super) fn render_turnscale(&self, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let note = |text: String| div().text_xs().text_color(muted).child(text);
+        let mut card = panel(cx).child(
+            div()
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child("Match sensitivity"),
+        );
+        let Some(target) = self.editing_profile() else {
+            return card.into_any_element();
+        };
+        let Some(tile) = self
+            .profile_target()
+            .and_then(|i| self.devices.tiles.get(i))
+        else {
+            return card.into_any_element();
+        };
+        let profile = self.profile_for(&target.0, &target.1);
+        let (readout, bounds) = match eligibility(tile, profile.as_ref()) {
+            Ok(device) => device,
+            Err(reason) => return card.child(note(reason.into())).into_any_element(),
+        };
+        let Some(editor) = self
+            .turnscale
+            .as_ref()
+            .filter(|editor| editor.target == target)
+        else {
+            return card
+                .child(note(
+                    "Match the mouse travel for one horizontal 360° turn at hip fire.".into(),
+                ))
+                .child(
+                    h_flex().child(
+                        Button::new("turnscale-open")
+                            .compact()
+                            .label("Calculate DPI")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_turnscale(window, cx)),
+                            ),
+                    ),
+                )
+                .into_any_element();
+        };
+        let mut choices = segmented(cx);
+        for (source, label) in SOURCES
+            .iter()
+            .enumerate()
+            .map(|(i, (_, name))| (Some(i), *name))
+            .chain(std::iter::once((None, "cm/360")))
+        {
+            choices = choices.child(self.chip(
+                format!("turnscale-source-{label}"),
+                label.to_owned(),
+                editor.source == source,
+                cx,
+                move |this, cx| {
+                    if let Some(editor) = &mut this.turnscale {
+                        editor.source = source;
+                    }
+                    cx.notify();
+                },
+            ));
+        }
+        card = card.child(note("Reference".into())).child(choices);
+        if let Some(reference) = editor.source.and_then(|i| editor.references.get(i)) {
+            card = card
+                .child(
+                    h_flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(reference.dpi.render("Reference DPI (X)", cx))
+                        .child(reference.sensitivity.render("In-game sensitivity", cx)),
+                )
+                .child(note(reference.origin.clone()));
+        } else {
+            card = card.child(
+                editor
+                    .reference_cm
+                    .render("Reference distance (cm/360°)", cx),
+            );
+            if let Some(cm) = self
+                .settings
+                .turnscale_reference_cm
+                .filter(|cm| cm.is_finite() && *cm > 0.)
+            {
+                card = card.child(note(format!("Last saved reference · {cm:.2} cm/360°")));
+            }
+        }
+        let target_label = format!(
+            "{} · current hip-fire sensitivity",
+            self.game_name(&target.0)
+        );
+        card = card
+            .child(divider(cx))
+            .child(editor.target_sensitivity.render(&target_label, cx));
+        if let Some(yaw) = yaw(&target.0) {
+            let mut hint = format!("Default horizontal yaw · {yaw}° per count at sensitivity 1.");
+            if let Some(s) = editor.target_steam {
+                hint.push_str(&format!(" Steam sensitivity {s}."));
+            }
+            card = card.child(note(hint));
+        } else if let Some(c) = &editor.target_calibration {
+            card = card.child(note(format!(
+                "From saved Turnscale measurement · linear estimate. {:.2} cm/360° at {} DPI and sensitivity {}.",
+                c.cm, c.dpi, c.sens)));
+        } else {
+            card = card.child(editor.manual_yaw.render("Measured horizontal yaw (° per count at sensitivity 1)", cx))
+                .child(note("No preset or saved measurement for this game. Use a measured coefficient for linear hip-fire input.".into()));
+        }
+        let preview = editor.preview(bounds, cx);
+        if let Some(result) = &preview {
+            let error = 100. * (result.achieved - result.requested) / result.requested;
+            card = card
+                .child(divider(cx))
+                .child(
+                    div()
+                        .text_base()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(format!(
+                            "{:.0} DPI · {:.2} cm/360°",
+                            result.dpi, result.achieved
+                        )),
+                )
+                .child(note(format!(
+                    "Reference {:.2} cm/360° · travel error {error:+.2}%",
+                    result.requested
+                )));
+        } else {
+            card = card.child(note(
+                "Enter a positive value in each field to preview the match.".into(),
+            ));
+        }
+        card = card.child(
+            h_flex()
+                .gap_2()
+                .flex_wrap()
+                .child(
+                    Button::new("turnscale-save")
+                        .primary()
+                        .compact()
+                        .label("Save & auto-apply on launch")
+                        .disabled(preview.is_none() || !readout.values_verified)
+                        .on_click(cx.listener(|this, _, _, cx| this.save_turnscale(cx))),
+                )
+                .child(
+                    Button::new("turnscale-close")
+                        .compact()
+                        .label("Cancel")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.turnscale = None;
+                            cx.notify();
+                        })),
+                ),
+        );
+        if !readout.values_verified {
+            card = card.child(note("The driver could not verify the current DPI for restoration. Reconnect the mouse to enable automatic switching.".into()));
+        }
+        let current_dpi = readout.dpi.filter(|_| readout.values_verified);
+        if let (Some(dpi), Some(cm), Some(yaw)) = (
+            current_dpi,
+            editor.reference_distance(cx),
+            editor.target_yaw(cx),
+        ) {
+            if let Some(sensitivity) = distance(cm, dpi, yaw) {
+                let formatted = if sensitivity >= 1e-7 && sensitivity < 1e8 {
+                    format!("{sensitivity:.8}")
+                        .trim_end_matches('0')
+                        .trim_end_matches('.')
+                        .to_owned()
+                } else {
+                    sensitivity.to_string()
+                };
+                card = card.child(divider(cx)).child(
+                    h_flex()
+                        .gap_2()
+                        .flex_wrap()
+                        .child(note(format!(
+                            "Keep {dpi:.0} DPI · set in-game sensitivity to {formatted}"
+                        )))
+                        .child(
+                            Button::new("turnscale-copy")
+                                .ghost()
+                                .compact()
+                                .label("Copy value")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        formatted.clone(),
+                                    ));
+                                    this.show_toast("Sensitivity copied.", false, cx);
+                                })),
+                        ),
+                );
+            }
+        }
+        card.into_any_element()
+    }
+}

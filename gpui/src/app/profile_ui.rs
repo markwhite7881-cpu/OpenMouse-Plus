@@ -360,7 +360,14 @@ impl AppView {
                     .and_then(|_| r.tabs.lighting.as_ref().and_then(snapshot_lighting));
                 crate::profiles::GameProfile {
                     dpi: profile.dpi.and(r.dpi),
-                    dpi_y: profile.dpi_y.and(r.dpi_y.or(r.dpi)),
+                    // Some drivers write both axes when the profile supplies only X.
+                    // Preserve the actual desktop Y so restoration also works after
+                    // the user changes to split axes between saving and launching.
+                    dpi_y: if profile.dpi.is_some() && r.separate_axes {
+                        r.dpi_y.or(r.dpi)
+                    } else {
+                        profile.dpi_y.and(r.dpi_y.or(r.dpi))
+                    },
                     polling: profile.polling.and(r.polling_hz.map(|hz| hz as u32)),
                     lod: profile.lod.as_ref().and(r.lod.clone()),
                     surface: profile.surface.as_ref().and(r.surface.clone()),
@@ -456,12 +463,21 @@ impl AppView {
 
     /// Edits (and persists) one game's profile for one device.
     pub(super) fn edit_profile(&mut self, game_id: &str, device: &str, change: impl FnOnce(&mut crate::profiles::GameProfile), cx: &mut Context<Self>) {
+        if let Err(error) = self.try_edit_profile(game_id, device, change, cx) {
+            self.show_toast(format!("Could not save the game profile: {error}"), true, cx);
+        }
+    }
+
+    pub(super) fn try_edit_profile(&mut self, game_id: &str, device: &str, change: impl FnOnce(&mut crate::profiles::GameProfile), cx: &mut Context<Self>) -> std::io::Result<()> {
         let mut profile = self.profile_for(game_id, device).unwrap_or_default();
         change(&mut profile);
         let heir = self.legacy_heir().as_deref() == Some(device);
-        self.profiles.set(game_id, device, profile, heir);
-        self.profiles.save();
+        let mut next = self.profiles.clone();
+        next.set(game_id, device, profile, heir);
+        next.try_save()?;
+        self.profiles = next;
         cx.notify();
+        Ok(())
     }
 
     /// The device the profile screen is editing: the one picked, else the first

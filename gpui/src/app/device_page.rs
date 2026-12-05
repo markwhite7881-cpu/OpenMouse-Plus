@@ -154,6 +154,10 @@ impl AppView {
                     col = col.child(banner);
                 }
 
+                if profile_mode && !tile.keyboard {
+                    col = col.child(self.render_turnscale(cx));
+                }
+
                 // Locked while a game profile is in control of this device.
                 if let Some(game) = self.locked_game() {
                     col = col.child(div().text_sm().text_color(muted).child(format!(

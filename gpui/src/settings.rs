@@ -146,6 +146,8 @@ struct StoredSettings {
     /// Percentage at or below which a low-battery alert fires.
     #[serde(default = "default_low_battery_threshold")]
     low_battery_threshold: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    turnscale_reference_cm: Option<f64>,
     /// Check for new releases automatically at startup and every 6 hours.
     #[serde(default = "default_true")]
     auto_check_updates: bool,
@@ -214,6 +216,7 @@ impl Default for StoredSettings {
             tray_pinned: false,
             low_battery_alert: true,
             low_battery_threshold: default_low_battery_threshold(),
+            turnscale_reference_cm: None,
             auto_check_updates: true,
         }
     }
@@ -264,6 +267,7 @@ pub struct Settings {
     pub tray_pinned: bool,
     pub low_battery_alert: bool,
     pub low_battery_threshold: u8,
+    pub turnscale_reference_cm: Option<f64>,
     pub auto_check_updates: bool,
 }
 
@@ -356,6 +360,7 @@ impl Settings {
             tray_pinned: stored.tray_pinned,
             low_battery_alert: stored.low_battery_alert,
             low_battery_threshold: stored.low_battery_threshold.clamp(5, 50),
+            turnscale_reference_cm: stored.turnscale_reference_cm.filter(|cm| cm.is_finite() && *cm > 0.),
             auto_check_updates: stored.auto_check_updates,
         }
     }
@@ -403,6 +408,7 @@ impl Settings {
             tray_pinned: self.tray_pinned,
             low_battery_alert: self.low_battery_alert,
             low_battery_threshold: self.low_battery_threshold,
+            turnscale_reference_cm: self.turnscale_reference_cm,
             auto_check_updates: self.auto_check_updates,
         };
         if let Ok(text) = serde_json::to_string_pretty(&stored) {

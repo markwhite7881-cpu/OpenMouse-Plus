@@ -261,7 +261,7 @@ fn open_main_window(
         .as_deref()
         .and_then(openmouse_gpui::marketplace::load_installed_theme);
     let _ = cx.update_window(handle, |_, window, cx| {
-        window.set_window_title("OpenMouse Desktop");
+        window.set_window_title("OpenMouse Desktop · Turnscale");
         window.set_background_appearance(openmouse_gpui::native_window::backdrop(
             stored.panel_blur,
             stored.window_opacity,

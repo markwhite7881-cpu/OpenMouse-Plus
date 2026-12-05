@@ -4531,6 +4531,7 @@ dependencies = [
  "openmouse-hid",
  "openmouse-presence",
  "raw-window-handle",
+ "roxmltree 0.21.1",
  "rquickjs",
  "serde",
  "serde_json",

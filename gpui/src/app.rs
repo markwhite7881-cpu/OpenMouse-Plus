@@ -49,6 +49,7 @@ mod status_icons;
 mod text_controls;
 mod theme_studio;
 mod travel_panel;
+mod turnscale_panel;
 mod updates;
 mod usb_map_page;
 mod widgets;
@@ -159,6 +160,7 @@ pub struct AppView {
     profile_inflight: Vec<(String, String)>,
     /// The device being edited on the profile screen (None: the first connected).
     profile_device: Option<String>,
+    turnscale: Option<turnscale_panel::MatchEditor>,
     toast: Option<Toast>,
     toast_seq: u64,
     /// A risky change waiting for the user's answer.
@@ -314,6 +316,7 @@ impl AppView {
             profile_overrides: Vec::new(),
             profile_inflight: Vec::new(),
             profile_device: None,
+            turnscale: None,
             toast: None,
             toast_seq: 0,
             confirm: None,
@@ -416,6 +419,7 @@ impl AppView {
         self.stage_sliders.clear();
         self.stage_inputs.clear();
         self.profile_name = None;
+        self.turnscale = None;
         self.receiver.colour = None;
         self.text_controls.colours.clear();
         self.macros.recorder = None;
@@ -521,6 +525,7 @@ impl Default for AppView {
             profile_overrides: Vec::new(),
             profile_inflight: Vec::new(),
             profile_device: None,
+            turnscale: None,
             toast: None,
             toast_seq: 0,
             confirm: None,
@@ -957,6 +962,11 @@ impl AppView {
 
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(editor) = &self.turnscale {
+            if self.editing_profile().as_ref() != Some(&editor.target) {
+                self.turnscale = None;
+            }
+        }
         if self.page == Page::Games && self.profile_editor.is_some() {
             if let Some(target) = self.profile_target() {
                 self.devices.selected = target;

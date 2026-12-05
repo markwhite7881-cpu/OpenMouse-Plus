@@ -22,6 +22,16 @@ Built with [GPUI](https://www.gpui.rs/) and Rust on top of [`@openmouse/protocol
 
 ## Features
 
+This local Turnscale edition adds **Games → game profile → Performance → Match sensitivity**.
+Select a reference game or enter a reference distance in cm/360°, then check the target game's current hip-fire sensitivity.
+**Save & auto-apply on launch** saves the closest supported horizontal DPI to this mouse's game profile.
+OpenMouse applies the profile while the game is running and restores the previous settings on exit.
+The panel also shows the in-game sensitivity to use if you want to keep the current DPI.
+
+Built-in conversions cover Counter-Strike 2, Deadlock and VALORANT with standard horizontal settings.
+On Windows the editor can read the active Steam account's saved sensitivity for CS2 and Deadlock.
+For other games it can reuse a named calibration from a local Turnscale profile or accept a known linear yaw coefficient.
+
 - **100+ Gaming Mice & Keyboards** - Powered by [`@openmouse/protocol`](https://github.com/OpenMouse-Project/mouse-protocol) (109+ mouse drivers) and [`@openmouse/keyboard-protocol`](https://github.com/OpenMouse-Project/keyboard-protocol), covering DPI stages, polling rate, lift-off distance, motion sync, macros, button remapping, onboard profiles, HE actuation / rapid trigger, and lighting.
 - **Native Performance** - GPU-accelerated Rust UI via GPUI with direct native HID access and an embedded QuickJS driver runtime. No Electron, no background bloat.
 - **Automatic Game Profiles** - Detects installed Steam, Epic, and Proton/Wine games and automatically switches mouse settings when you launch a game.

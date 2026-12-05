@@ -157,14 +157,12 @@ fn restores_path() -> Option<PathBuf> {
     dirs::config_dir().map(|dir| dir.join("openmouse").join("game-restores.json"))
 }
 
-fn save_json(path: Option<PathBuf>, value: &impl Serialize) {
-    let Some(path) = path else { return };
+fn save_json(path: Option<PathBuf>, value: &impl Serialize) -> std::io::Result<()> {
+    let path = path.ok_or_else(|| std::io::Error::other("No user configuration directory"))?;
     if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        std::fs::create_dir_all(parent)?;
     }
-    if let Ok(text) = serde_json::to_string_pretty(value) {
-        let _ = crate::settings::write_atomic(&path, &text);
-    }
+    crate::settings::write_atomic(&path, &serde_json::to_string_pretty(value)?)
 }
 
 static RESTORES: std::sync::Mutex<Option<BTreeMap<String, GameProfile>>> = std::sync::Mutex::new(None);
@@ -180,7 +178,7 @@ pub fn set_restore(device: &str, restore: Option<GameProfile>) {
         Some(r) => all.insert(device.to_string(), r),
         None => all.remove(device),
     };
-    save_json(restores_path(), &all);
+    let _ = save_json(restores_path(), &all);
     *RESTORES.lock().unwrap_or_else(|e| e.into_inner()) = Some(all);
 }
 
@@ -205,7 +203,11 @@ impl Profiles {
     }
 
     pub fn save(&self) {
-        save_json(path(), self);
+        let _ = self.try_save();
+    }
+
+    pub fn try_save(&self) -> std::io::Result<()> {
+        save_json(path(), self)
     }
 
     /// This device's own profile for the game, if it has one.

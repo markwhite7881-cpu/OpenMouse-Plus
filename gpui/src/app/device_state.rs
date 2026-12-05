@@ -154,6 +154,8 @@ pub(super) struct KeyboardFeatures {
 #[derive(Clone)]
 pub(super) struct DeviceReadout {
     pub(super) keyboard: KeyboardFeatures,
+    /// A game profile writes DPI with the driver's direct setDpi method.
+    pub(super) can_set_dpi: bool,
     /// Y-axis DPI, when the mouse reports one (it can differ from `dpi`).
     pub(super) dpi_y: Option<f64>,
     /// The mouse can hold X and Y sensitivity apart.
@@ -219,6 +221,8 @@ impl DeviceReadout {
         };
         let ui_flag = |k: &str| s.get("ui").and_then(|u| u.get(k)).and_then(|v| v.as_bool()).unwrap_or(false);
         Self {
+            can_set_dpi: s.get("methods").and_then(|v| v.as_array())
+                .is_some_and(|methods| methods.iter().any(|m| m.as_str() == Some("setDpi"))),
             keyboard: s
                 .get("keyboardFeatures")
                 .and_then(|f| serde_json::from_value(f.clone()).ok())

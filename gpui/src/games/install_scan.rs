@@ -132,6 +132,14 @@ fn unique_existing_dirs<P: AsRef<Path>>(paths: impl IntoIterator<Item = P>) -> V
     paths
 }
 
+#[cfg(windows)]
+pub(crate) fn steam_client_roots() -> Vec<PathBuf> {
+    unique_existing_dirs(Roots::discover().steam)
+        .into_iter()
+        .filter(|path| path.join("userdata").is_dir())
+        .collect()
+}
+
 fn steam_libraries(roots: &[PathBuf]) -> Vec<PathBuf> {
     let roots = unique_existing_dirs(roots);
     let mut libraries = Vec::new();
@@ -426,7 +434,7 @@ fn product_install_path(text: &str) -> Option<PathBuf> {
     found
 }
 
-mod vdf {
+pub(crate) mod vdf {
     use super::HashMap;
 
     pub(super) enum Value {
@@ -434,16 +442,21 @@ mod vdf {
         Map(Map),
     }
 
-    pub(super) struct Map(pub(super) HashMap<String, Value>);
+    pub(crate) struct Map(pub(super) HashMap<String, Value>);
 
     impl Map {
-        pub(super) fn text(&self, key: &str) -> Option<&str> {
+        #[cfg(any(windows, test))]
+        pub(crate) fn keys(&self) -> impl Iterator<Item = &str> {
+            self.0.keys().map(String::as_str)
+        }
+
+        pub(crate) fn text(&self, key: &str) -> Option<&str> {
             match self.0.get(key)? {
                 Value::Text(text) => Some(text),
                 _ => None,
             }
         }
-        pub(super) fn map(&self, key: &str) -> Option<&Map> {
+        pub(crate) fn map(&self, key: &str) -> Option<&Map> {
             match self.0.get(key)? {
                 Value::Map(map) => Some(map),
                 _ => None,
@@ -451,7 +464,7 @@ mod vdf {
         }
     }
 
-    pub(super) fn parse(text: &str) -> Option<Map> {
+    pub(crate) fn parse(text: &str) -> Option<Map> {
         let mut parser = Parser {
             text: text.trim_start_matches('\u{feff}').as_bytes(),
             pos: 0,
