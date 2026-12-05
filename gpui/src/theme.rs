@@ -688,25 +688,18 @@ fn paint_matt(
 ) {
     let (accent, accent_ink) = resolved_accent(accent_hsl, vibrancy, picked);
 
-    // Exact `App.css` tokens per shell; the two shells never share a
-    // side of this branch (sharing is what split Light in half before).
+    // The canvas, navigation rail and grouped sections each have a neutral surface.
     let (bg, sidebar, border, muted, muted_fg, fg) = if is_light {
         (
-            rgb_to_hsla((247, 247, 244)), // --ink (light shell base)
-            rgb_to_hsla((239, 239, 234)), // --sidebar
-            rgb_to_hsla((220, 220, 214)), // --line
-            rgb_to_hsla((115, 115, 112)), // --muted
-            rgb_to_hsla((136, 136, 133)), // --faint
-            rgb_to_hsla((20, 20, 20)),    // --text
+            rgb_to_hsla((255, 255, 255)), rgb_to_hsla((248, 248, 248)),
+            rgb_to_hsla((222, 222, 222)), rgb_to_hsla((239, 239, 239)),
+            rgb_to_hsla((94, 94, 98)), rgb_to_hsla((26, 26, 28)),
         )
     } else {
         (
-            rgb_to_hsla((13, 13, 15)),    // --sidebar #0d0d0f (near-neutral)
-            rgb_to_hsla((13, 13, 15)),    // --sidebar
-            rgb_to_hsla((41, 41, 45)),    // --line #29292d
-            rgb_to_hsla((133, 133, 138)), // --muted #85858a
-            rgb_to_hsla((119, 119, 124)), // --faint #77777c
-            rgb_to_hsla((247, 247, 247)), // --text #f7f7f7
+            rgb_to_hsla((18, 18, 18)), rgb_to_hsla((24, 24, 24)),
+            rgb_to_hsla((49, 49, 49)), rgb_to_hsla((31, 31, 31)),
+            rgb_to_hsla((170, 170, 172)), rgb_to_hsla((246, 246, 246)),
         )
     };
     paint_shared(
@@ -867,6 +860,8 @@ fn paint_shared(
         c.muted = muted;
         c.muted_foreground = muted_fg;
         c.sidebar = sidebar;
+        c.group_box = muted;
+        c.group_box_foreground = fg;
         c.border = border;
         c.accent = accent;
         c.accent_foreground = accent_ink;

@@ -2,23 +2,24 @@
 
 use super::*;
 
-/// The selected device's detail card (battery bar, DPI, polling rate,
-/// firmware) under the grid. Hidden until per-device menus exist to hold it.
-pub(super) const SHOW_DEVICE_DETAILS: bool = false;
-
 impl AppView {
     /// Per-device settings: sensitivity, polling rate, lift-off distance and
     /// gaming-surface mode, written through the shared protocol drivers.
     /// With instant apply off, edits are staged and the bottom bar applies them.
     pub(super) fn render_device_page(&self, tile: &Tile, view_width: f32, view_height: f32, cx: &mut Context<Self>) -> AnyElement {
-        let _ = view_height;
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
         let busy = self.devices.writing.is_some();
         let staged = &self.devices.staged;
 
         // One quiet line under the name: brand, link and battery.
-        let mut facts = h_flex().gap_3().items_center().text_sm().text_color(muted).child(tile.display_brand.clone());
+        let kind = if tile.keyboard { "Keyboard" } else { "Mouse" };
+        let manufacturer = if tile.display_brand.trim().is_empty() {
+            kind.to_string()
+        } else {
+            format!("{} · {kind}", tile.display_brand)
+        };
+        let mut facts = h_flex().flex_wrap().gap_3().items_center().text_xs().text_color(muted).child(manufacturer);
         if let TileStatus::Connected(r) = &tile.status {
             if let Some(c) = &r.connection {
                 facts = facts.child(super::status_icons::connection(c, cx));
@@ -28,12 +29,14 @@ impl AppView {
             }
         }
         let header = h_flex()
+            .flex_none()
             .gap_3()
             .items_center()
             .child(
                 Button::new("device-back")
                     .ghost()
                     .icon(IconName::ArrowLeft)
+                    .tooltip("Back to devices")
                     .accessibility_label("Back to devices")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.devices.open = None;
@@ -46,6 +49,8 @@ impl AppView {
                 div()
                     .flex()
                     .flex_col()
+                    .min_w_0()
+                    .gap_1()
                     .child(self.render_device_name(tile, cx))
                     .child(facts),
             );
@@ -66,12 +71,12 @@ impl AppView {
             .gap_3()
             .px_4()
             .py_3()
-            .rounded_lg()
+            .rounded_xl()
             .border_1()
-            .border_color(cx.theme().primary)
+            .border_color(cx.theme().border)
             .bg(cx.theme().sidebar)
             .shadow_lg()
-            .child(div().text_sm().text_color(fg).child("You have unsaved changes"))
+            .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(fg).child("Unsaved changes"))
             .child(
                 h_flex()
                     .gap_2()
@@ -88,6 +93,7 @@ impl AppView {
                     )
                     .child(
                         Button::new("apply-changes")
+                            .primary()
                             .compact()
                             .label(if busy { self.progress_label("Applying…") } else { "Apply Changes" })
                             .on_click(cx.listener(|this, _, _, cx| this.apply_staged(cx))),
@@ -97,12 +103,16 @@ impl AppView {
         div()
             .relative()
             .size_full()
+            .flex()
+            .justify_center()
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .size_full()
-                    .p_4()
+                    .max_w(px(1128.))
+                    .px_6()
+                    .py_5()
                     .gap_4()
                     .overflow_hidden()
                     .child(header)
@@ -113,9 +123,8 @@ impl AppView {
             .into_any_element()
     }
 
-    /// The device's two-column body (artwork + firmware on the left, tab strip
-    /// and settings panels on the right). Shared 1:1 between the Devices page
-    /// and the Games profile editor (`profile_mode = true`).
+    /// The device controls and artwork shared with the Games profile editor.
+    /// Tabs stay visible while the settings scroll.
     pub(super) fn render_device_body(
         &self,
         tile: &Tile,
@@ -124,7 +133,6 @@ impl AppView {
         profile_mode: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let _ = view_height;
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
         let busy = !profile_mode && self.devices.writing.is_some();
@@ -133,7 +141,7 @@ impl AppView {
         let instant = !profile_mode && self.settings.instant_apply;
 
         let heading = move |title: &str| {
-            div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(title.to_string())
+            div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(title.to_string())
         };
         let section = |title: &str, cx: &App| panel(cx).child(heading(title));
 
@@ -396,12 +404,12 @@ impl AppView {
 
         let firmware = match &tile.status {
             TileStatus::Connected(r) if !r.firmware.is_empty() => {
-                Some(format!("Firmware {}", r.firmware.join(" · ")))
+                Some(r.firmware.join(" · "))
             }
             _ => None,
         };
         let sidebar = if self.sidebar_collapsed { SIDEBAR_COLLAPSED_W } else { SIDEBAR_W };
-        let art_side = ((view_width - sidebar - 2.0 * PAGE_PAD) * 0.36).clamp(260.0, 520.0);
+        let available = (view_width - sidebar - 48.).min(1080.);
 
         let mut tab_bar = segmented(cx);
         // Only tabs this device has something for: Buttons if its driver (or a
@@ -431,7 +439,7 @@ impl AppView {
             (DeviceTab::Keys, features.remap),
             (DeviceTab::Lighting, features.lighting),
             (DeviceTab::Buttons, has_buttons),
-            (DeviceTab::Lighting, has_lighting),
+            (DeviceTab::Lighting, has_lighting && !features.lighting),
             (DeviceTab::Receiver, has_receiver),
             (DeviceTab::Advanced, has_advanced),
             (DeviceTab::Profiles, has_profiles && !profile_mode),
@@ -464,51 +472,62 @@ impl AppView {
             ));
         }
 
+        let compact = wide || available < 800. || view_height < 620.;
+        let side = if compact { 64. } else { (available * 0.24).clamp(180., 254.) };
+        let mut picture = div().relative().size(px(side)).flex_none().flex().items_center().justify_center();
+        if tile.art.is_none() && !tile.keyboard {
+            picture = picture.child(
+                div().absolute().child(Icon::new(IconName::Mouse).size(px(side * 0.36)).text_color(muted)),
+            );
+        }
+        let picture = picture.child(self.render_device_art_editable(tile, side, 1.13, cx));
+        let tab_group = div().flex().flex_col().min_w_0().flex_1().gap_1().child(tab_bar);
+        let mut navigation = h_flex().flex_none().gap_3().items_center();
+        let mut columns = h_flex().w_full().flex_1().min_h_0().items_start().gap_5();
+        if compact {
+            navigation = navigation
+                .child(picture.rounded_lg().bg(Hsla { a: 0.045, ..fg }))
+                .child(tab_group.when_some(firmware, |group, version| group.child(
+                    div().pl_1().text_xs().text_color(muted).child(format!("Firmware {version}")),
+                )));
+        } else {
+            navigation = navigation.child(tab_group);
+            let image_panel = panel(cx)
+                .flex_none()
+                .max_w(px(side + 26.))
+                .p_3()
+                .gap_3()
+                .items_center()
+                .child(picture)
+                .when_some(firmware, |card, version| card
+                    .child(divider(cx))
+                    .child(
+                        div().w_full().flex().flex_col().gap_1().px_1().pb_1()
+                            .child(div().text_xs().text_color(muted).child("Firmware"))
+                            .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(fg).child(version)),
+                    ));
+            columns = columns.child(image_panel);
+        }
+
         let pad_bottom = !profile_mode && !staged.is_empty();
-        h_flex()
+        let controls = div().flex_1().min_w_0().h_full().overflow_y_scrollbar().pr_1()
+            .when(pad_bottom, |scroll| scroll.pb(px(88.)))
+            .child(content);
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
             .flex_1()
             .min_h_0()
-            .gap_6()
-            .items_start()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap_2()
-                    .flex_none()
-                    .child(self.render_device_art_editable(tile, art_side, 1.4, cx))
-                    .when_some(firmware, |this, fw| {
-                        this.child(div().text_xs().text_color(muted).child(fw))
-                    }),
-            )
-            // Tabs stay pinned above the scrollable controls column.
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .h_full()
-                    .max_w(px(if wide { 900. } else { 720. }))
-                    .child(h_flex().flex_none().child(tab_bar))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scrollbar()
-                            .pr_2()
-                            .when(pad_bottom, |this| this.pb(px(88.)))
-                            .child(content),
-                    ),
-            )
+            .gap_4()
+            .child(navigation)
+            .child(divider(cx))
+            .child(columns.child(controls))
             .into_any_element()
     }
 }
 
 /// A hairline between the rows of a panel.
 pub(super) fn divider(cx: &App) -> Div {
-    div().h(px(1.)).w_full().bg(Hsla { a: 0.45, ..cx.theme().border })
+    div().h(px(1.)).w_full().flex_none().bg(Hsla { a: 0.72, ..cx.theme().border })
 }

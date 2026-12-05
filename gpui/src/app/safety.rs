@@ -418,7 +418,7 @@ impl AppView {
                 .justify_center()
                 .bg(Hsla { h: 0.0, s: 0.0, l: 0.0, a: 0.55 })
                 .child(
-                    div()
+                    motion::appear(div()
                         .w(px(420.))
                         .max_w_full()
                         .mx_4()
@@ -434,7 +434,7 @@ impl AppView {
                         .text_color(cx.theme().foreground)
                         .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(confirm.title.clone()))
                         .child(div().text_sm().text_color(cx.theme().muted_foreground).child(confirm.detail.clone()))
-                        .child(buttons),
+                        .child(buttons), "confirm-arrival".into(), 200, 14., cx),
                 )
                 .into_any_element(),
         )

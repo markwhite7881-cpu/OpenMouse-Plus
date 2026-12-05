@@ -56,26 +56,20 @@ impl AppView {
     fn render_app_row(&self, index: usize, app: &RunningApp, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let fg = cx.theme().foreground;
-        let icon = match &app.icon {
-            Some(path) => img(path.clone()).size(px(32.)).flex_none().into_any_element(),
-            None => div()
-                .size(px(32.))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(cx.theme().radius)
-                .bg(Hsla { a: 0.08, ..fg })
-                .child(Icon::new(IconName::AppWindow).size(px(18.)).text_color(muted))
-                .into_any_element(),
-        };
+        let icon = div().size(px(36.)).flex_none().flex().items_center().justify_center()
+            .rounded(px(8.)).bg(Hsla { a: 0.06, ..fg }).child(match &app.icon {
+                Some(path) => img(path.clone()).size(px(25.)).object_fit(ObjectFit::Contain).into_any_element(),
+                None => Icon::new(IconName::AppWindow).size(px(18.)).text_color(muted).into_any_element(),
+            });
         let picked = app.clone();
         h_flex()
             .id(("running-app", index))
             .gap_3()
             .items_center()
-            .p_2()
-            .rounded(cx.theme().radius)
+            .px_3()
+            .py_2p5()
+            .flex_none()
+            .when(index > 0, |row| row.border_t_1().border_color(cx.theme().border))
             .cursor_pointer()
             .hover(move |row| row.bg(Hsla { a: 0.08, ..fg }))
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -95,15 +89,16 @@ impl AppView {
                             .then(|| div().text_xs().text_color(muted).truncate().child(app.title.clone())),
                     ),
             )
-            .children(self.listed_as(app).then(|| Tag::secondary().small().child("In your list")))
+            .children(self.listed_as(app).then(|| div().text_xs().text_color(muted).child("In library")))
+            .child(Icon::new(IconName::ChevronRight).size(px(15.)).text_color(muted))
             .into_any_element()
     }
 
     pub(super) fn render_app_picker(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let picker = self.app_picker.as_ref()?;
         let muted = cx.theme().muted_foreground;
-        let note = |text: &'static str| div().p_3().text_sm().text_color(muted).child(text);
-        let list_height = (window.viewport_size().height.as_f32() - 260.0).clamp(160.0, 520.0);
+        let note = |text: &'static str| div().p_4().text_sm().text_color(muted).child(text);
+        let list_height = (window.viewport_size().height.as_f32() - 260.).clamp(64., 420.);
         let mut list = div()
             .id("running-apps")
             .flex()
@@ -111,7 +106,7 @@ impl AppView {
             .max_h(px(list_height))
             .overflow_y_scroll();
         list = match &picker.apps {
-            None => list.child(note("Looking at what's open…")),
+            None => list.child(note("Looking for open applications…")),
             Some(apps) if apps.is_empty() => list.child(note(
                 "No open apps found. Start the one you want and it will appear here, or browse for it.",
             )),
@@ -124,7 +119,11 @@ impl AppView {
         let footer = h_flex()
             .gap_2()
             .justify_between()
-            .child(Button::new("picker-browse").ghost().label("Browse files…").on_click(cx.listener(
+            .px_5()
+            .py_3()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .child(Button::new("picker-browse").ghost().icon(IconName::FolderOpen).label("Browse files…").on_click(cx.listener(
                 |this, _, _, cx| {
                     this.close_app_picker(cx);
                     this.choose_custom_game(cx);
@@ -148,29 +147,43 @@ impl AppView {
                 .bg(Hsla { h: 0.0, s: 0.0, l: 0.0, a: 0.55 })
                 .child(
                     div()
-                        .w(px(520.))
+                        .relative()
+                        .w(px(500.))
                         .max_w_full()
                         .mx_4()
                         .flex()
                         .flex_col()
-                        .gap_3()
-                        .p_4()
-                        .rounded_lg()
+                        .rounded(px(15.))
+                        .overflow_hidden()
                         .border_1()
                         .border_color(cx.theme().border)
                         .bg(Hsla { a: 1.0, ..cx.theme().sidebar })
                         .shadow_lg()
                         .text_color(cx.theme().foreground)
                         .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child("Add a game or app"))
-                                .child(div().text_sm().text_color(muted).child("Pick one that's open right now.")),
+                            h_flex().p_5().gap_3()
+                                .child(
+                                    div().size(px(42.)).flex_none().flex().items_center().justify_center()
+                                        .rounded(px(11.)).bg(Hsla { a: 0.06, ..cx.theme().foreground })
+                                        .child(Icon::new(IconName::AppWindow).size(px(22.)).text_color(muted)),
+                                )
+                                .child(
+                                    div().flex().flex_col().gap_0p5()
+                                        .child(div().text_size(px(21.)).font_weight(FontWeight::SEMIBOLD).child("Add a game or app"))
+                                        .child(div().text_sm().text_color(muted).child("Select an open application to edit its profile.")),
+                                ),
                         )
-                        .child(list)
-                        .child(footer),
+                        .child(
+                            div().mx_5().mb_4().rounded(px(9.)).overflow_hidden()
+                                .border_1().border_color(cx.theme().border).child(list),
+                        )
+                        .child(footer)
+                        .with_animation(
+                            format!("app-picker-enter-{}", picker.round),
+                            Animation::new(Duration::from_millis(200))
+                                .with_easing(|t| 1. - (1. - t).powi(3)),
+                            |dialog, t| dialog.opacity(t).top(px(14. * (1. - t))),
+                        ),
                 )
                 .into_any_element(),
         )

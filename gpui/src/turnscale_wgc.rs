@@ -554,6 +554,10 @@ impl Drop for WindowCapture {
 }
 
 #[cfg(test)]
+#[path = "app/visual_capture.rs"]
+pub(crate) mod visual_capture;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

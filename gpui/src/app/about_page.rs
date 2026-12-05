@@ -35,25 +35,15 @@ fn sponsor_logo(key: &str) -> Option<(std::sync::Arc<Image>, f32, f32)> {
 fn section_header(icon: IconName, title: &'static str, subtitle: &'static str, cx: &App) -> Div {
     let fg = cx.theme().foreground;
     let muted = cx.theme().muted_foreground;
-    let accent = cx.theme().primary;
     h_flex()
-        .gap_3()
+        .gap_2p5()
         .items_center()
-        .child(
-            div()
-                .size(px(34.))
-                .flex_none()
-                .rounded_lg()
-                .bg(Hsla { a: 0.14, ..accent })
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(Icon::new(icon).size(px(17.)).text_color(accent)),
-        )
+        .child(Icon::new(icon).size(px(18.)).text_color(muted))
         .child(
             div()
                 .flex()
                 .flex_col()
+                .gap_0p5()
                 .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(title))
                 .child(div().text_xs().text_color(muted).child(subtitle)),
         )
@@ -78,10 +68,8 @@ fn link_row(
         .gap_3()
         .px_3()
         .py_2p5()
-        .rounded_lg()
-        .border_1()
-        .border_color(Hsla { a: 0.45, ..border })
-        .bg(Hsla { a: 0.04, ..fg })
+        .border_b_1()
+        .border_color(border)
         .child(
             div()
                 .flex()
@@ -96,7 +84,7 @@ fn link_row(
     match url.filter(|u| !u.is_empty()) {
         Some(target) => row
             .cursor_pointer()
-            .hover(move |h| h.bg(Hsla { a: 0.08, ..fg }))
+            .hover(move |h| h.bg(Hsla { a: 0.045, ..fg }))
             .child(Icon::new(IconName::ExternalLink).size(px(14.)).text_color(muted))
             .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&target)))
             .into_any_element(),
@@ -166,21 +154,22 @@ impl AppView {
                 .on_click(cx.listener(|_, _, _, cx| cx.open_url(DISCORD_INVITE_URL))),
         );
 
-        let hero = panel(cx)
-            .p_5()
-            .gap_4()
+        let hero = div()
+            .flex()
+            .flex_col()
+            .gap_3()
             .child(
                 h_flex()
                     .gap_4()
                     .items_center()
                     .child(
                         div()
-                            .size(px(52.))
+                            .size(px(56.))
                             .flex_none()
-                            .rounded_xl()
+                            .rounded_lg()
                             .border_1()
                             .border_color(Hsla { a: 0.5, ..border })
-                            .bg(Hsla { a: 0.06, ..fg })
+                            .bg(cx.theme().group_box)
                             .p_2()
                             .flex()
                             .items_center()
@@ -198,24 +187,28 @@ impl AppView {
                                 h_flex()
                                     .gap_2()
                                     .items_center()
+                                    .flex_wrap()
                                     .child(
                                         div()
-                                            .text_xl()
+                                            .text_size(px(28.))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(fg)
                                             .child("OpenMouse Desktop"),
                                     )
-                                    .child(accent_badge(format!("v{APP_VERSION}"), accent, fg)),
+                                    .child(
+                                        div().font_family(cx.theme().mono_font_family.clone())
+                                            .text_xs().text_color(muted).child(format!("v{APP_VERSION}")),
+                                    ),
                             )
                             .child(
                                 div()
                                     .text_sm()
                                     .text_color(muted)
-                                    .child("Open-source, driverless desktop configuration for gaming mice and keyboards - no bloat, no accounts, no telemetry."),
+                                    .child("Open-source configuration for gaming mice and keyboards. No drivers, accounts or telemetry."),
                             ),
                     ),
             )
-            .child(quick_links);
+            .child(div().pl(px(72.)).child(quick_links));
 
         // 2. Sponsors section - logo tiles matching openmouse.app, plus a subtle header link.
         let sponsor_url = credits.links.sponsor.clone();
@@ -226,37 +219,25 @@ impl AppView {
             .child(section_header(
                 IconName::Sparkles,
                 "Our sponsors",
-                "OpenMouse stays free and independent thanks to the people and companies backing it.",
+                "Their support keeps OpenMouse free and independent.",
                 cx,
             ))
             .when(!sponsor_url.is_empty(), |row| {
                 row.child(
-                    div()
-                        .id("about-sponsor-pill")
-                        .cursor_pointer()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_1p5()
-                        .px_3()
-                        .py_1p5()
-                        .rounded_lg()
-                        .border_1()
-                        .border_color(Hsla { a: 0.45, ..accent })
-                        .bg(Hsla { a: 0.14, ..accent })
-                        .hover(move |h| h.bg(Hsla { a: 0.22, ..accent }))
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(fg)
-                        .child(Icon::new(IconName::Sparkles).size(px(13.)).text_color(accent))
-                        .child("Become a sponsor")
+                    Button::new("about-sponsor-pill")
+                        .compact()
+                        .icon(IconName::ExternalLink)
+                        .label("Become a sponsor")
                         .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&sponsor_url))),
                 )
             });
 
         let mut sponsors_grid = div().flex().flex_row().flex_wrap().gap_3();
         for (i, sponsor) in credits.sponsors.iter().enumerate() {
-            let tile_content: AnyElement = match sponsor.logo.as_deref().and_then(sponsor_logo) {
+            let logo = sponsor.logo.as_deref().and_then(sponsor_logo);
+            // The bundled artwork uses white lettering, including in the light appearance.
+            let brand_surface = if logo.is_some() { rgb(0x202227).into() } else { cx.theme().background };
+            let tile_content: AnyElement = match logo {
                 Some((logo, w, h)) => img(logo)
                     .w(px(w))
                     .h(px(h))
@@ -273,12 +254,12 @@ impl AppView {
                 .id(SharedString::from(format!("sponsor-{i}")))
                 .min_w(px(210.))
                 .flex_1()
-                .h(px(92.))
-                .px_5()
-                .rounded_xl()
+                .h(px(76.))
+                .px_2()
+                .rounded_lg()
                 .border_1()
                 .border_color(Hsla { a: 0.5, ..border })
-                .bg(Hsla { a: 0.05, ..fg })
+                .bg(brand_surface)
                 .flex()
                 .items_center()
                 .justify_center()
@@ -287,8 +268,7 @@ impl AppView {
                 Some(url) => tile
                     .cursor_pointer()
                     .hover(move |h| {
-                        h.bg(Hsla { a: 0.09, ..fg })
-                            .border_color(Hsla { a: 0.85, ..border })
+                        h.border_color(accent)
                     })
                     .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url)))
                     .into_any_element(),
@@ -305,7 +285,7 @@ impl AppView {
         // 3. Contributors & Protocol Credits
         let mut contributors_card = panel(cx).gap_3().child(section_header(
             IconName::BadgeCheck,
-            "Contributors & Protocol Credits",
+            "Contributors & protocol credits",
             "The people and open-source projects behind OpenMouse and its device protocols.",
             cx,
         ));
@@ -316,7 +296,7 @@ impl AppView {
                     .id(SharedString::from(format!("contrib-{i}")))
                     .px_3()
                     .py_1()
-                    .rounded_full()
+                    .rounded_md()
                     .border_1()
                     .border_color(Hsla { a: 0.45, ..border })
                     .bg(Hsla { a: 0.04, ..fg })
@@ -336,7 +316,7 @@ impl AppView {
             }
             contributors_card = contributors_card.child(chips);
         }
-        let mut upstream_list = div().flex().flex_col().gap_2();
+        let mut upstream_list = div().flex().flex_col();
         for (i, u) in credits.upstream.iter().enumerate() {
             upstream_list = upstream_list.child(link_row(
                 format!("upstream-{i}"),
@@ -351,7 +331,7 @@ impl AppView {
         // 4. Open-source stack & license
         let mut stack_card = panel(cx).gap_3().child(section_header(
             IconName::Blocks,
-            "Built With",
+            "Built with",
             "Open-source libraries and protocols powering OpenMouse Desktop.",
             cx,
         ));
@@ -399,15 +379,16 @@ impl AppView {
             .child(
                 div()
                     .w_full()
-                    .max_w(px(860.))
-                    .p_6()
+                    .max_w(px(1000.))
+                    .p(px(PAGE_PAD))
                     .flex()
                     .flex_col()
                     .gap_5()
                     .child(hero)
-                    .child(sponsors_card)
-                    .child(contributors_card)
-                    .child(stack_card),
+                    .children(
+                        [sponsors_card, contributors_card, stack_card].into_iter().enumerate()
+                            .map(|(order, card)| self.motion.reveal(card, order)),
+                    ),
             )
             .into_any_element()
     }

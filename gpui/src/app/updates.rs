@@ -58,12 +58,11 @@ pub(super) fn release_row(entry: &crate::changelog::Entry, current: bool, c: Pag
                 Some(Kind::Fixed) => ("Fixed", c.muted),
                 None => ("Changes", c.muted),
             };
-            // The badge's dot and fill take the tone; its text stays readable.
             let mut group = div()
                 .flex()
                 .flex_col()
                 .gap_1p5()
-                .child(div().flex().child(accent_badge(label, tone, c.fg)));
+                .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(c.fg).child(label));
             for line in lines {
                 group = group.child(
                     h_flex()
@@ -78,16 +77,16 @@ pub(super) fn release_row(entry: &crate::changelog::Entry, current: bool, c: Pag
         changes = changes.child(section_el);
     }
     h_flex()
-        .gap_6()
+        .gap_5()
         .items_start()
         .p_5()
-        .rounded_xl()
+        .rounded_lg()
         .border_1()
         .border_color(if current { Hsla { a: 0.45, ..c.accent } } else { c.border })
         .bg(c.surface)
         .child(
             div()
-                .w(px(120.))
+                .w(px(112.))
                 .flex_none()
                 .flex()
                 .flex_col()
@@ -95,12 +94,12 @@ pub(super) fn release_row(entry: &crate::changelog::Entry, current: bool, c: Pag
                 .child(
                     div()
                         .text_base()
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(if current { c.accent } else { c.fg })
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(c.fg)
                         .child(format!("v{}", entry.version)),
                 )
                 .child(div().text_xs().text_color(c.muted).child(display_date(&entry.date)))
-                .children(current.then(|| div().text_xs().font_weight(FontWeight::MEDIUM).text_color(c.accent).child("Installed"))),
+                .children(current.then(|| div().pt_1().flex().child(accent_badge("Installed", c.accent, c.fg)))),
         )
         .child(changes)
         .into_any_element()
@@ -259,8 +258,8 @@ impl AppView {
             fg: cx.theme().foreground,
             muted: cx.theme().muted_foreground,
             accent: cx.theme().primary,
-            border: Hsla { a: 0.65, ..cx.theme().border },
-            surface: cx.theme().sidebar,
+            border: cx.theme().border,
+            surface: cx.theme().group_box,
         };
         let checking = self.checking_for_updates;
         let on_click = cx.listener(|this, _, _, cx| this.check_for_updates_now(cx));
@@ -421,29 +420,25 @@ impl AppView {
         let list_state = self.updates_list.clone();
         let stage = release_stage(APP_VERSION);
 
-        list(list_state, move |ix, _window, _cx| {
+        list(list_state, move |ix, _window, cx| {
             let c = colors;
             let body: AnyElement = match ix {
-                0 => div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .pt_2()
-                    .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).text_color(c.fg).child("Updates"))
-                    .child(div().text_sm().text_color(c.muted).child("Your installed version and release history"))
+                0 => super::settings_page::page_heading("Updates", "Installed version and release history.", cx)
+                    .pt(px(PAGE_PAD - 6.))
                     .into_any_element(),
                 1 => div()
                     .flex()
                     .flex_col()
                     .p_5()
                     .mt_3()
-                    .rounded_xl()
+                    .rounded_lg()
                     .border_1()
                     .border_color(if has_update { Hsla { a: 0.55, ..c.accent } } else { c.border })
                     .bg(c.surface)
                     .child(
                         h_flex()
-                            .gap_4()
+                            .gap_3()
+                            .flex_wrap()
                             .items_center()
                             .justify_between()
                             .child(
@@ -451,12 +446,12 @@ impl AppView {
                                     .flex()
                                     .flex_col()
                                     .gap_1()
-                                    .child(div().text_xs().text_color(c.muted).child("OpenMouse Desktop"))
+                                    .child(div().text_xs().text_color(c.muted).child("Installed version"))
                                     .child(
                                         h_flex()
                                             .gap_2p5()
                                             .items_center()
-                                            .child(div().text_2xl().font_weight(FontWeight::BOLD).text_color(c.fg).child(format!("v{APP_VERSION}")))
+                                            .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).text_color(c.fg).child(format!("v{APP_VERSION}")))
                                             .child(accent_badge(stage.to_string(), c.accent, c.fg)),
                                     ),
                             )
@@ -478,7 +473,7 @@ impl AppView {
                     None => div().into_any_element(),
                 },
             };
-            div().w_full().px_6().py_1p5().child(div().max_w(px(820.)).child(body)).into_any_element()
+            div().w_full().max_w(px(920.)).px(px(PAGE_PAD)).py_1p5().child(body).into_any_element()
         })
         .size_full()
         .into_any_element()

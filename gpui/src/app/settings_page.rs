@@ -5,59 +5,32 @@
 
 use super::*;
 
-/// Lines content up with a row's text: the icon tile plus the gap after it.
-pub(super) const ROW_INDENT: f32 = 44.0;
+/// Lines secondary controls up with the row's label.
+pub(super) const ROW_INDENT: f32 = 36.0;
 
-/// An icon in its tile; section headings use the accent colour.
-fn settings_icon(icon: IconName, heading: bool, cx: &App) -> Div {
-    let (tile, glyph) = if heading { (36.0, 18.0) } else { (32.0, 16.0) };
-    let (ink, fill) = if heading {
-        (cx.theme().primary, Hsla { a: 0.14, ..cx.theme().primary })
-    } else {
-        (cx.theme().muted_foreground, Hsla { a: 0.07, ..cx.theme().foreground })
-    };
+pub(super) fn page_heading(title: &'static str, description: &'static str, cx: &App) -> Div {
     div()
-        .flex_none()
-        .size(px(tile))
         .flex()
-        .items_center()
-        .justify_center()
-        .rounded(cx.theme().radius)
-        .bg(fill)
-        .child(Icon::new(icon).size(px(glyph)).text_color(ink))
+        .flex_col()
+        .min_w_0()
+        .gap_1()
+        .child(div().text_size(px(28.)).font_weight(FontWeight::SEMIBOLD).text_color(cx.theme().foreground).child(title))
+        .child(div().text_sm().text_color(cx.theme().muted_foreground).child(description))
 }
 
 /// The bordered surface that holds one section's settings.
 pub(super) fn settings_card(cx: &App) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap_3()
-        .p_4()
-        .rounded_lg()
-        .border_1()
-        .border_color(cx.theme().border)
-        .bg(Hsla { a: 0.45, ..cx.theme().sidebar })
+    panel(cx).px_4().py_3().gap_2()
 }
 
-/// A heading above its card, so where one section ends is plain to see.
-fn settings_section(icon: IconName, title: &'static str, description: &'static str, card: Div, cx: &App) -> Div {
+/// A section heading and its grouped preference rows.
+fn settings_section(title: &'static str, card: Div, cx: &App) -> Div {
     div()
         .flex()
         .flex_col()
-        .gap_3()
+        .gap_2()
         .child(
-            h_flex()
-                .gap_3()
-                .items_center()
-                .child(settings_icon(icon, true, cx))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(title))
-                        .child(div().text_xs().text_color(cx.theme().muted_foreground).child(description)),
-                ),
+            div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(cx.theme().foreground).child(title),
         )
         .child(card)
 }
@@ -68,8 +41,11 @@ fn settings_row(icon: IconName, title: &'static str, description: impl Into<Shar
     h_flex()
         .items_center()
         .gap_3()
-        .py_1()
-        .child(settings_icon(icon, false, cx))
+        .py_1p5()
+        .child(
+            div().size(px(24.)).flex_none().flex().items_center().justify_center()
+                .child(Icon::new(icon).size(px(17.)).text_color(cx.theme().muted_foreground)),
+        )
         .child(
             div()
                 .flex()
@@ -89,7 +65,7 @@ fn settings_row(icon: IconName, title: &'static str, description: impl Into<Shar
 }
 
 pub(super) fn settings_divider(cx: &App) -> Div {
-    div().h(px(1.)).w_full().bg(cx.theme().border)
+    div().h(px(1.)).flex_none().w_full().bg(cx.theme().border)
 }
 
 impl AppView {
@@ -220,7 +196,7 @@ impl AppView {
                             "Follow system"
                         }
                     }
-                    ThemeChoice::Dark => "Warm, muted",
+                    ThemeChoice::Dark => "Dark surfaces",
                     ThemeChoice::Oled => "True black",
                     ThemeChoice::Light => "Bright, clear",
                     ThemeChoice::Dynamic => "From wallpaper",
@@ -228,17 +204,18 @@ impl AppView {
                 Radio::new(choice.label())
                     .label(choice.label())
                     .flex_1()
-                    .min_w(rems(7.5))
-                    .p_3()
+                    .min_w(px(106.))
+                    .px_2p5()
+                    .py_2()
                     .border_1()
                     .rounded(cx.theme().radius)
-                    .border_color(if choice == self.settings.theme {
+                    .border_color(if selected.is_some() && choice == self.settings.theme {
                         cx.theme().primary
                     } else {
                         cx.theme().border
                     })
-                    .when(choice == self.settings.theme, |this| {
-                        this.bg(Hsla { a: 0.12, ..cx.theme().primary })
+                    .when(selected.is_some() && choice == self.settings.theme, |this| {
+                        this.bg(Hsla { a: 0.08, ..cx.theme().primary })
                     })
                     .child(
                         div()
@@ -284,7 +261,7 @@ impl AppView {
             None => "Install community CSS themes or drop your own .css files in the themes folder.".to_string(),
         };
         settings_card(cx)
-            .child(settings_row(IconName::SunMoon, "Theme", "How the app looks.", cx))
+            .child(settings_row(IconName::SunMoon, "Theme", "Use the system appearance or choose a preset.", cx))
             .child(themes)
             .child(settings_divider(cx))
             .child(
@@ -580,75 +557,28 @@ impl AppView {
     }
 
     pub(super) fn render_settings(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let appearance = self.render_appearance_card(cx);
-        let general = self.render_general_card(cx);
-        let devices = self.render_devices_card(cx);
-        let notifications = self.render_notifications_card(cx);
-        let troubleshooting = self.render_troubleshooting_card(cx);
+        let sections = [
+            ("Appearance", self.render_appearance_card(cx)),
+            ("General", self.render_general_card(cx)),
+            ("Devices", self.render_devices_card(cx)),
+            ("Tray & notifications", self.render_notifications_card(cx)),
+            ("Troubleshooting", self.render_troubleshooting_card(cx)),
+        ];
         div()
             .size_full()
             .overflow_y_scrollbar()
             .child(
                 div()
                     .w_full()
-                    .max_w(rems(48.))
-                    .p_6()
+                    .max_w(px(920.))
+                    .p(px(PAGE_PAD))
                     .flex()
                     .flex_col()
-                    .gap_8()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_xl()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Settings"),
-                            )
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child("Appearance and app preferences"),
-                            ),
-                    )
-                    .child(settings_section(
-                        IconName::Palette,
-                        "Appearance",
-                        "Choose a theme and adjust the window backdrop.",
-                        appearance,
-                        cx,
-                    ))
-                    .child(settings_section(
-                        IconName::SlidersHorizontal,
-                        "General",
-                        "How the app starts.",
-                        general,
-                        cx,
-                    ))
-                    .child(settings_section(
-                        IconName::Mouse,
-                        "Devices",
-                        "How changes reach your mouse.",
-                        devices,
-                        cx,
-                    ))
-                    .child(settings_section(
-                        IconName::Bell,
-                        "Tray & notifications",
-                        "Taskbar battery icon, low-battery alerts, and on-screen notifications.",
-                        notifications,
-                        cx,
-                    ))
-                    .child(settings_section(
-                        IconName::Wrench,
-                        "Troubleshooting",
-                        "Help with finding what went wrong.",
-                        troubleshooting,
-                        cx,
-                    )),
+                    .gap_6()
+                    .child(page_heading("Settings", "Appearance, device behavior and notifications.", cx))
+                    .children(sections.into_iter().enumerate().map(|(order, (title, card))| {
+                        self.motion.reveal(settings_section(title, card, cx), order)
+                    })),
             )
             .into_any_element()
     }
@@ -667,7 +597,11 @@ impl AppView {
             Some(state) => div().child(Slider::new(state)).into_any_element(),
             None => div().into_any_element(),
         };
-        let value = div().text_sm().text_color(cx.theme().foreground).child(value_text);
+        let value = div()
+            .font_family(cx.theme().mono_font_family.clone())
+            .text_xs()
+            .text_color(cx.theme().foreground)
+            .child(value_text);
         div()
             .flex()
             .flex_col()

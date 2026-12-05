@@ -455,41 +455,28 @@ impl AppView {
         let muted = cx.theme().muted_foreground;
         let accent = cx.theme().primary;
         let border = cx.theme().border;
-        let surface = Hsla { a: 0.82, ..cx.theme().sidebar };
+        let surface = cx.theme().group_box;
         let draft = studio.draft_theme(cx);
         let is_previewing = self.marketplace_preview.is_some();
 
-        // Top bar: back + title + live preview toggle.
+        let back = Button::new("studio-back")
+            .ghost()
+            .compact()
+            .icon(IconName::ArrowLeft)
+            .label("Marketplace")
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.close_theme_studio(window, cx);
+            }));
         let top = h_flex()
             .justify_between()
             .items_center()
+            .flex_wrap()
             .gap_3()
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(
-                        Button::new("studio-back")
-                            .ghost()
-                            .compact()
-                            .icon(IconName::ArrowLeft)
-                            .label("Marketplace")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.close_theme_studio(window, cx);
-                            })),
-                    )
-                    .child(
-                        div()
-                            .text_lg()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(fg)
-                            .child(if studio.editing_id.is_some() {
-                                "Edit Theme"
-                            } else {
-                                "Theme Studio"
-                            }),
-                    ),
-            )
+            .child(super::settings_page::page_heading(
+                if studio.editing_id.is_some() { "Edit theme" } else { "Theme Studio" },
+                "Edit the palette visually or in CSS.",
+                cx,
+            ))
             .child(
                 h_flex()
                     .gap_2()
@@ -527,7 +514,7 @@ impl AppView {
             .gap_2()
             .flex_wrap()
             .items_center()
-            .child(div().text_xs().text_color(muted).child("Start from:"))
+            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child("Presets"))
             .children(STUDIO_PRESETS.iter().map(|&(label, is_light, hexes)| {
                 let swatch_bg = parse_css_color(hexes[0]).unwrap_or(surface);
                 let swatch_accent = parse_css_color(hexes[6]).unwrap_or(accent);
@@ -538,7 +525,7 @@ impl AppView {
                     .items_center()
                     .px_2p5()
                     .py_1()
-                    .rounded_full()
+                    .rounded_md()
                     .border_1()
                     .border_color(Hsla { a: 0.45, ..border })
                     .bg(Hsla { a: 0.05, ..fg })
@@ -558,11 +545,7 @@ impl AppView {
             }));
 
         // Details card (Name, Author, Description, Mode).
-        let mode_toggle = h_flex()
-            .gap_1()
-            .p_1()
-            .rounded_lg()
-            .bg(Hsla { a: 0.08, ..fg })
+        let mode_toggle = segmented(cx)
             .child(
                 div()
                     .id("studio-mode-dark")
@@ -611,20 +594,12 @@ impl AppView {
                 .child(Input::new(input))
         };
 
-        let details_card = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .p_4()
-            .rounded_xl()
-            .border_1()
-            .border_color(Hsla { a: 0.55, ..border })
-            .bg(surface)
+        let details_card = panel(cx)
             .child(
                 h_flex()
                     .justify_between()
                     .items_center()
-                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Theme details"))
+                    .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Theme details"))
                     .child(mode_toggle),
             )
             .child(
@@ -636,8 +611,7 @@ impl AppView {
             )
             .child(field("Description", &studio.description));
 
-        // 2-column visual color token grid.
-        let mut color_grid = div().grid().grid_cols(2).gap_3().w_full();
+        let mut color_grid = h_flex().flex_wrap().gap_2().w_full();
         for (idx, &(var, label, _)) in COLOR_SLOTS.iter().enumerate() {
             let input = &studio.colors[idx];
             let picker = &studio.pickers[idx];
@@ -645,17 +619,19 @@ impl AppView {
             let parsed = parse_css_color(&raw);
             color_grid = color_grid.child(
                 h_flex()
+                    .min_w(px(200.))
+                    .flex_1()
                     .gap_2p5()
                     .items_center()
                     .p_2p5()
-                    .rounded_lg()
+                    .rounded_md()
                     .border_1()
                     .border_color(if parsed.is_some() {
                         Hsla { a: 0.35, ..border }
                     } else {
                         cx.theme().danger
                     })
-                    .bg(Hsla { a: 0.04, ..fg })
+                    .bg(cx.theme().background)
                     .child(ColorPicker::new(picker))
                     .child(
                         div()
@@ -668,6 +644,7 @@ impl AppView {
                                 h_flex()
                                     .justify_between()
                                     .items_center()
+                                    .flex_wrap()
                                     .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(fg).child(label))
                                     .child(div().text_xs().text_color(muted).child(format!("--{var}"))),
                             )
@@ -676,23 +653,16 @@ impl AppView {
             );
         }
 
-        let colors_card = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .p_4()
-            .rounded_xl()
-            .border_1()
-            .border_color(Hsla { a: 0.55, ..border })
-            .bg(surface)
+        let colors_card = panel(cx)
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap_0p5()
-                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Palette"))
+                    .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Palette"))
                     .child(div().text_xs().text_color(muted).child("Enter any hex (#1e1e2e), rgb(), or hsl() color.")),
             )
+            .child(presets)
             .child(color_grid);
 
         // Live preview card on the right.
@@ -709,7 +679,7 @@ impl AppView {
         let live_mockup = h_flex()
             .w_full()
             .h(px(230.))
-            .rounded_xl()
+            .rounded_lg()
             .overflow_hidden()
             .border_1()
             .border_color(p_border)
@@ -837,45 +807,18 @@ impl AppView {
         let actions = h_flex()
             .gap_2()
             .child(
-                div()
-                    .id("studio-save-local")
+                Button::new("studio-save-local")
                     .flex_1()
-                    .h(px(36.))
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(Hsla { a: 0.45, ..border })
-                    .bg(Hsla { a: 0.06, ..fg })
-                    .hover(move |b| b.bg(Hsla { a: 0.12, ..fg }))
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_sm()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(fg)
-                    .child("Save & Apply")
+                    .primary()
+                    .label("Save & apply")
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.save_studio_theme(false, window, cx);
                     })),
             )
             .child(
-                div()
-                    .id("studio-save-publish")
+                Button::new("studio-save-publish")
                     .flex_1()
-                    .h(px(36.))
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(Hsla { a: 0.50, ..accent })
-                    .bg(Hsla { a: 0.20, ..accent })
-                    .hover(move |b| b.bg(Hsla { a: 0.30, ..accent }))
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(fg)
-                    .child("Save & Publish")
+                    .label("Save & publish")
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.save_studio_theme(true, window, cx);
                     })),
@@ -885,20 +828,13 @@ impl AppView {
         let missing_fields = crate::marketplace::missing_theme_fields(&current_css);
         let is_complete = missing_fields.is_empty();
         let css_valid = draft.is_some() && is_complete;
-        let css_card = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .p_4()
-            .rounded_xl()
-            .border_1()
-            .border_color(if css_valid { Hsla { a: 0.55, ..border } } else { cx.theme().danger })
-            .bg(surface)
+        let css_card = panel(cx)
+            .when(!css_valid, |card| card.border_color(cx.theme().danger))
             .child(
                 h_flex()
                     .justify_between()
                     .items_center()
-                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("CSS editor"))
+                    .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("CSS editor"))
                     .child(
                         div()
                             .text_xs()
@@ -916,19 +852,11 @@ impl AppView {
             .flex()
             .flex_col()
             .gap_4()
-            .w(px(420.))
-            .flex_none()
+            .min_w(px(360.))
+            .flex_1()
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .p_4()
-                    .rounded_xl()
-                    .border_1()
-                    .border_color(Hsla { a: 0.55, ..border })
-                    .bg(surface)
-                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Live preview"))
+                panel(cx)
+                    .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Live preview"))
                     .child(live_mockup)
                     .when(!is_complete, |card| {
                         card.child(
@@ -953,7 +881,7 @@ impl AppView {
             .flex_col()
             .gap_4()
             .flex_1()
-            .min_w(px(380.))
+            .min_w(px(440.))
             .child(details_card)
             .child(colors_card);
 
@@ -961,8 +889,8 @@ impl AppView {
             .flex()
             .flex_col()
             .gap_5()
+            .child(h_flex().child(back))
             .child(top)
-            .child(presets)
-            .child(h_flex().gap_5().items_start().flex_wrap().child(left_col).child(right_col))
+            .child(h_flex().gap_4().items_start().flex_wrap().child(left_col).child(right_col))
     }
 }

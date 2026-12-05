@@ -1,360 +1,320 @@
-//! The Overview page.
+//! The device library and its live hardware summary.
 
 use super::*;
 
-/// Compact card width on the Overview page (matches the WebUI card proportions
-/// so a single device never stretches into a giant full-window box).
-pub(super) const CARD_W: f32 = 340.0;
-pub(super) const CARD_ART_SIDE: f32 = 240.0;
+fn tile_name(tile: &Tile) -> &str {
+    if tile.name.trim().is_empty() { "Unknown device" } else { &tile.name }
+}
+
+fn tile_kind(tile: &Tile) -> String {
+    let kind = if tile.keyboard { "Keyboard" } else { "Mouse" };
+    if tile.display_brand.trim().is_empty() {
+        kind.to_string()
+    } else {
+        format!("{} · {kind}", tile.display_brand)
+    }
+}
+
+fn tile_action(tile: &Tile) -> &'static str {
+    match tile.status {
+        TileStatus::Connected(_) => "Configure",
+        TileStatus::Connecting => "Connecting…",
+        TileStatus::Failed(_) => "Retry",
+        TileStatus::Idle => "Connect",
+    }
+}
+
+fn tile_status(tile: &Tile, cx: &App) -> Div {
+    let (label, dot) = match &tile.status {
+        TileStatus::Connected(_) => ("Connected", cx.theme().primary),
+        TileStatus::Connecting => ("Connecting…", cx.theme().muted_foreground),
+        TileStatus::Failed(_) => ("Connection failed", cx.theme().danger),
+        TileStatus::Idle => ("Available", cx.theme().muted_foreground),
+    };
+    h_flex()
+        .gap_2()
+        .text_xs()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(cx.theme().foreground)
+        .child(div().size(px(6.)).rounded_full().bg(dot))
+        .child(label)
+}
 
 impl AppView {
-    /// Overview: the connected mouse and its artwork, read through the shared
-    /// protocol drivers (`crate::hid`).
     pub(super) fn render_overview(&self, view_width: f32, view_height: f32, cx: &mut Context<Self>) -> AnyElement {
-        if let Some(tile) = self
-            .devices
-            .open
-            .as_ref()
-            .and_then(|key| self.devices.tiles.iter().find(|t| &t.key == key))
-        {
+        let devices = &self.devices;
+        if let Some(tile) = devices.open.as_ref().and_then(|key| devices.tiles.iter().find(|t| &t.key == key)) {
             return self.render_device_page(tile, view_width, view_height, cx);
         }
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
-        let border = cx.theme().border;
-        let devices = &self.devices;
-
+        let sidebar = if self.sidebar_collapsed { SIDEBAR_COLLAPSED_W } else { SIDEBAR_W };
+        let inner_width = (view_width - sidebar - 48.).clamp(230., 1080.);
+        let scan = Button::new("overview-scan")
+            .compact()
+            .icon(IconName::RotateCcw)
+            .label(if devices.scanning { "Scanning…" } else { "Scan devices" })
+            .disabled(devices.scanning)
+            .on_click(cx.listener(|this, _, _, cx| this.scan_devices(cx)));
         let header = h_flex()
+            .flex_none()
             .justify_between()
-            .items_center()
+            .gap_3()
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .child(
-                        div()
-                            .text_xl()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(fg)
-                            .child("Overview"),
-                    )
-                    .child(div().text_sm().text_color(muted).child(match devices.tiles.len() {
-                        0 => "No mouse connected".to_string(),
-                        1 => "1 supported device found".to_string(),
-                        n => format!("{n} supported devices found"),
-                    })),
+                    .gap_1()
+                    .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Devices"))
+                    .when(!devices.tiles.is_empty(), |title| title.child(
+                        div().text_sm().text_color(muted).child(match devices.tiles.len() {
+                            1 => "1 device detected".to_string(),
+                            n => format!("{n} devices detected"),
+                        }),
+                    )),
+            )
+            .child(scan);
+
+        let mut page = div().flex().flex_col().w_full().max_w(px(1080.)).gap_5().child(header);
+        if !self.hid_blocked.is_empty() {
+            page = page.child(self.render_udev_card(cx));
+        }
+        if let Some(error) = &devices.error {
+            page = page.child(
+                panel(cx).child(div().text_sm().text_color(cx.theme().danger).child(format!("Could not scan for devices: {error}"))),
             );
+        }
 
-        let body: AnyElement = if let Some(tile) = devices.tiles.get(devices.selected) {
-            let mut stats = div().flex().flex_row().flex_wrap().gap_2();
-            let stat = |label: &str, value: String| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .min_w(px(110.))
-                    .p_3()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(border)
-                    .child(div().text_xs().text_color(muted).child(label.to_string()))
-                    .child(
-                        div()
-                            .text_base()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(fg)
-                            .child(value),
-                    )
-            };
-            let mut tags = h_flex().gap_1().child(Tag::secondary().small().child(tile.display_brand.clone()));
-            let mut details = div().flex().flex_col().gap_3().flex_1().min_w_0();
-            match &tile.status {
-                TileStatus::Connected(r) => {
-                    if let Some(c) = &r.connection {
-                        tags = tags.child(accent_badge(c.clone(), cx.theme().primary, cx.theme().foreground));
+        // Keep the last selected device prominent when it is connected. A
+        // sleeping receiver should never displace another device's live data.
+        let selected = devices.tiles.get(devices.selected);
+        let featured = selected
+            .filter(|tile| matches!(tile.status, TileStatus::Connected(_)))
+            .or_else(|| devices.tiles.iter().find(|tile| matches!(tile.status, TileStatus::Connected(_))))
+            .or(selected)
+            .or_else(|| devices.tiles.first());
+        if let Some(tile) = featured {
+            page = page.child(self.featured_device(tile, inner_width, cx));
+            if devices.tiles.len() > 1 {
+                let mut list = panel(cx).p_0().gap_0().overflow_hidden();
+                for (index, other) in devices.tiles.iter().filter(|other| other.key != tile.key).enumerate() {
+                    if index > 0 {
+                        list = list.child(div().pl(px(80.)).pr_4().child(divider(cx)));
                     }
-                    if let Some(b) = r.battery {
-                        let fill = (b / 100.0).clamp(0.0, 1.0) as f32;
-                        details = details.child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(
-                                    div().text_sm().text_color(muted).child(format!(
-                                        "Battery {b:.0}%{}",
-                                        if r.charging { " · charging" } else { "" }
-                                    )),
-                                )
-                                .child(
-                                    div()
-                                        .h(px(8.))
-                                        .w_full()
-                                        .max_w(px(320.))
-                                        .rounded_full()
-                                        .bg(Hsla { a: 0.25, ..cx.theme().muted_foreground })
-                                        .child(
-                                            div()
-                                                .h_full()
-                                                .w(relative(fill))
-                                                .rounded_full()
-                                                .bg(cx.theme().primary),
-                                        ),
-                                ),
-                        );
-                    }
-                    if let Some(d) = r.dpi {
-                        stats = stats.child(stat("DPI", format!("{d:.0}")));
-                    }
-                    // A fixed-rate pipeline (Starlight X) has no rate to show, only its name.
-                    if r.polling_read_only && r.polling_rates.is_empty() {
-                        stats = stats.child(stat("Polling rate", "Perfect Polling".to_string()));
-                    } else if let Some(hz) = r.polling_hz {
-                        stats = stats.child(stat("Polling rate", format!("{hz:.0} Hz")));
-                    }
-                    if !r.firmware.is_empty() {
-                        stats = stats.child(stat("Firmware", r.firmware.join(" · ")));
-                    }
-                    details = details.child(stats);
+                    list = list.child(self.library_row(other, cx));
                 }
-                TileStatus::Connecting => {
-                    details = details.child(div().text_sm().text_color(muted).child("Connecting…"));
-                }
-                TileStatus::Failed(error) => {
-                    details = details
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(cx.theme().danger)
-                                .child(format!("Could not read this device: {error}")),
-                        )
-                        .child({
-                            let key = tile.key.clone();
-                            Button::new("retry")
-                                .compact()
-                                .label("Try again")
-                                .on_click(cx.listener(move |this, _, _, cx| this.connect_tile(&key, false, cx)))
-                        });
-                }
-                TileStatus::Idle => {
-                    details = details.child({
-                        let key = tile.key.clone();
-                        Button::new("connect")
-                            .compact()
-                            .label("Connect")
-                            .on_click(cx.listener(move |this, _, _, cx| this.connect_tile(&key, false, cx)))
-                    });
-                }
-            }
-            let hero = h_flex()
-                .gap_5()
-                .items_start()
-                .p_4()
-                .rounded_xl()
-                .border_1()
-                .border_color(border)
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_3()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .text_xl()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(fg)
-                                        .child(if tile.name.is_empty() {
-                                            "Unknown device".to_string()
-                                        } else {
-                                            tile.name.clone()
-                                        }),
-                                )
-                                .child(tags),
-                        )
-                        .child(details),
-                );
-
-            // Compact fixed-width cards that wrap naturally, matching the WebUI
-            // overview instead of stretching one card across the whole window.
-            let sidebar = if self.sidebar_collapsed { SIDEBAR_COLLAPSED_W } else { SIDEBAR_W };
-            let avail = (view_width - sidebar - 2.0 * PAGE_PAD).max(220.0);
-            let card_w = CARD_W.min(avail);
-            let mut grid = div().flex().flex_row().flex_wrap().gap_4().w_full();
-            for (i, t) in devices.tiles.iter().enumerate() {
-                let key = t.key.clone();
-                let active = i == devices.selected;
-                let (status_line, status_color) = match &t.status {
-                    TileStatus::Idle => ("Click to connect".to_string(), muted),
-                    TileStatus::Connecting => ("Connecting…".to_string(), muted),
-                    // A wireless mouse that is off or asleep answers nothing; say what to do.
-                    TileStatus::Failed(error) if error.to_lowercase().contains("asleep") || error.to_lowercase().contains("out of range") => {
-                        ("Asleep or out of range - wake to retry".to_string(), cx.theme().danger)
-                    }
-                    TileStatus::Failed(_) => ("Couldn't connect - click to retry".to_string(), cx.theme().danger),
-                    TileStatus::Connected(_) => ("Connected".to_string(), muted),
-                };
-                let kind_label = if t.keyboard { "Keyboard" } else { "Mouse" };
-                let subtitle = if t.display_brand.trim().is_empty() {
-                    kind_label.to_string()
-                } else {
-                    format!("{} · {kind_label}", t.display_brand)
-                };
-                // Connection, battery and polling rate on one tidy line.
-                let mut facts = h_flex().h(px(22.)).gap_3().items_center().text_xs().text_color(status_color);
-                match &t.status {
-                    TileStatus::Connected(r)
-                        if r.connection.is_some() || r.battery.is_some() || r.polling_hz.is_some() =>
-                    {
-                        if let Some(c) = &r.connection {
-                            facts = facts.child(super::status_icons::connection(c, cx));
-                        }
-                        if let Some(b) = r.battery {
-                            facts = facts.child(super::status_icons::battery(b, r.charging, cx));
-                        }
-                        if let Some(hz) = r.polling_hz {
-                            facts = facts.child(div().text_xs().text_color(muted).child(format!("{hz:.0} Hz")));
-                        }
-                    }
-                    _ => facts = facts.child(div().truncate().child(status_line)),
-                }
-                let is_connected = matches!(t.status, TileStatus::Connected(_));
-                let is_connecting = matches!(t.status, TileStatus::Connecting);
-                let action_label = match &t.status {
-                    TileStatus::Connected(_) => "Configure",
-                    TileStatus::Connecting => "Connecting…",
-                    TileStatus::Failed(_) => "Retry",
-                    TileStatus::Idle => "Connect",
-                };
-                let status_pill = is_connected.then(|| {
-                    let accent = cx.theme().primary;
-                    h_flex()
-                        .flex_none()
-                        .gap_1p5()
-                        .items_center()
-                        .px_2()
-                        .py_0p5()
-                        .rounded_full()
-                        .bg(Hsla { a: 0.14, ..accent })
-                        .child(div().size(px(6.)).rounded_full().bg(accent))
-                        .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(accent).child("Connected"))
-                });
-                let open_key = key.clone();
-                let btn_key = key.clone();
-                let action_btn = Button::new(SharedString::from(format!("tile-action-{}", t.key)))
-                    .w_full()
-                    .compact()
-                    .when(is_connected, |b| b.primary())
-                    .disabled(is_connecting)
-                    .label(action_label)
-                    .on_click(cx.listener(move |this, _, _, cx| this.open_device(&btn_key, cx)));
-
-                grid = grid.child(
-                    div()
-                        .id(SharedString::from(format!("tile-{}", t.key)))
-                        .w(px(card_w))
-                        .flex_none()
-                        .cursor_pointer()
-                        .flex()
-                        .flex_col()
-                        .gap_4()
-                        .p_5()
-                        .rounded_xl()
-                        .border_1()
-                        .border_color(if active { cx.theme().primary } else { Hsla { a: 0.55, ..border } })
-                        // A faint lift off the page, derived from the text colour so
-                        // it is a surface in every theme (`muted` is a text tone
-                        // in the Matt palettes).
-                        .bg(Hsla { a: 0.06, ..fg })
-                        .hover(|this| this.bg(Hsla { a: 0.10, ..fg }))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_1p5()
-                                .child(
-                                    h_flex()
-                                        .justify_between()
-                                        .items_start()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .flex_col()
-                                                .gap_0p5()
-                                                .min_w_0()
-                                                .flex_1()
-                                                .child(
-                                                    div()
-                                                        .text_lg()
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(fg)
-                                                        .truncate()
-                                                        .child(if t.name.is_empty() {
-                                                            "Unknown device".to_string()
-                                                        } else {
-                                                            t.name.clone()
-                                                        }),
-                                                )
-                                                .child(div().text_xs().text_color(muted).truncate().child(subtitle)),
-                                        )
-                                        .children(status_pill),
-                                )
-                                .child(facts),
-                        )
-                        .child(
-                            div()
-                                .w_full()
-                                .h(px(CARD_ART_SIDE + 16.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(self.device_art(t, CARD_ART_SIDE, 1.3)),
-                        )
-                        .child(action_btn)
-                        .on_click(cx.listener(move |this, _, _, cx| this.open_device(&open_key, cx))),
+                page = page.child(
+                    div().flex().flex_col().gap_2()
+                        .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Other devices"))
+                        .child(list),
                 );
             }
-            let col = div()
-                .flex()
-                .flex_col()
-                .gap_4()
-                .child(grid)
-                .when(SHOW_DEVICE_DETAILS, |col| col.child(hero));
-            col.into_any_element()
         } else {
-            let message = match (&devices.error, devices.scanning) {
-                (Some(error), _) => format!("Could not scan for devices: {error}"),
-                (None, true) => "Looking for devices…".to_string(),
-                (None, false) => "No supported mouse or keyboard found. Plug one in and it will appear here.".to_string(),
-            };
-            div()
-                .p_6()
-                .rounded_xl()
-                .border_1()
-                .border_color(border)
-                .text_sm()
-                .text_color(muted)
-                .child(message)
-                .into_any_element()
-        };
+            let title = if devices.scanning { "Looking for devices…" } else { "Connect a device" };
+            let side = (inner_width * 0.27).clamp(110., 210.);
+            let empty = panel(cx)
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_4()
+                .p(px(28.))
+                .child(
+                    div().flex().flex_col().flex_1().min_w_0().gap_2()
+                        .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(title))
+                        .child(div().text_sm().max_w(px(330.)).text_color(muted).child(
+                            "Plug in a supported mouse, keyboard or wireless receiver. It will appear here automatically.",
+                        )),
+                )
+                .child(self.library_art(None, side, cx));
+            page = page.child(empty);
+        }
 
-        div()
+        let saved = self.games.iter().filter(|game| self.profiles.has_any(&game.id)).count();
+        let detail = match (saved, self.settings.turnscale_reference_cm) {
+            (0, None) => "Choose a game to match its sensitivity.".to_owned(),
+            (n, distance) => {
+                let count = format!("{n} saved {}", if n == 1 { "profile" } else { "profiles" });
+                distance.map_or(count.clone(), |cm| format!("{count} · Reference {cm:.2} cm/360°"))
+            }
+        };
+        let mut profiles = panel(cx).p_0().gap_0().overflow_hidden().child(
+            h_flex().p_4().justify_between().gap_3()
+                .child(div().flex().flex_col().min_w_0().gap_1()
+                    .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child("Game profiles"))
+                    .child(div().text_sm().text_color(muted).child(detail)))
+                .child(Button::new("overview-games").compact().label("Browse games")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.profile_editor = None;
+                        this.set_page(Page::Games, cx);
+                    }))),
+        );
+        for game in self.games.iter().filter(|g| g.running || self.profiles.has_any(&g.id)).take(3) {
+            let id = game.id.clone();
+            let description = if game.running { "Running" } else { "Saved profile" };
+            profiles = profiles.child(divider(cx)).child(h_flex()
+                .id(SharedString::from(format!("overview-game-{id}"))).px_4().py_2().gap_3()
+                .cursor_pointer().hover(move |row| row.bg(Hsla { a: 0.055, ..fg }))
+                .child(games_page::game_artwork(game, 34., 37., cx))
+                .child(div().flex_1().min_w_0().text_sm().truncate().child(game.name.clone()))
+                .child(div().text_xs().text_color(muted).child(description))
+                .child(Icon::new(IconName::ChevronRight).size(px(14.)).text_color(muted))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_page(Page::Games, cx);
+                    this.open_profile(&id, cx);
+                })));
+        }
+        page = page.child(self.motion.reveal(profiles, 2));
+
+        div().size_full().overflow_y_scrollbar().child(
+            div().w_full().flex().justify_center().px_6().py_6().child(page),
+        ).into_any_element()
+    }
+
+    /// The matte field stays behind the product, including a custom picture.
+    /// Missing mouse artwork gets a neutral device symbol.
+    fn library_art(&self, tile: Option<&Tile>, side: f32, cx: &App) -> Div {
+        let fg = cx.theme().foreground;
+        let mut frame = div()
+            .size(px(side))
+            .flex_none()
+            .relative()
             .flex()
-            .flex_col()
-            .size_full()
-            .p_4()
+            .items_center()
+            .justify_center()
+            .child(
+                div().absolute().size(px(side * 0.91)).rounded_full()
+                    .bg(Hsla { a: 0.035, ..fg })
+                    .border_1().border_color(Hsla { a: 0.09, ..fg }),
+            );
+        if let Some(tile) = tile.filter(|t| t.art.is_some() || t.keyboard) {
+            frame = frame.child(self.device_art(tile, side, 1.13));
+        } else {
+            frame = frame.child(Icon::new(IconName::Mouse).size(px(side * 0.39)).text_color(cx.theme().muted_foreground));
+        }
+        frame
+    }
+
+    fn featured_device(&self, tile: &Tile, width: f32, cx: &mut Context<Self>) -> AnyElement {
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let key = tile.key.clone();
+        let button_key = key.clone();
+        let side = (width * 0.31).clamp(125., 258.);
+        let configure = Button::new(SharedString::from(format!("tile-action-{key}")))
+            .primary()
+            .label(tile_action(tile))
+            .disabled(matches!(tile.status, TileStatus::Connecting))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.open_device(&button_key, cx);
+            }));
+        let mut summary = div().flex().flex_col().min_w_0().flex_1().gap_4()
+            .child(tile_status(tile, cx))
+            .child(
+                div().flex().flex_col().gap_1()
+                    .child(div().text_size(px(if width < 740. { 27. } else { 33. })).font_weight(FontWeight::SEMIBOLD)
+                        .line_height(px(if width < 740. { 32. } else { 39. })).text_color(fg).child(tile_name(tile).to_string()))
+                    .child(div().text_sm().text_color(muted).child(tile_kind(tile))),
+            );
+        if let TileStatus::Failed(error) = &tile.status {
+            summary = summary.child(div().text_sm().text_color(cx.theme().danger).child(error.clone()));
+        }
+        summary = summary.child(h_flex().child(configure));
+
+        let mut hero = panel(cx)
+            .id(SharedString::from(format!("tile-{key}")))
+            .p_0()
+            .gap_0()
+            .cursor_pointer()
+            .child(
+                h_flex()
+                    .justify_between()
+                    .px(px(if width < 740. { 22. } else { 32. }))
+                    .py_4()
+                    .gap_4()
+                    .child(summary)
+                    .child(self.library_art(Some(tile), side, cx)),
+            );
+        if let TileStatus::Connected(r) = &tile.status {
+            let mut stats = Vec::new();
+            if let Some(dpi) = r.dpi.filter(|dpi| *dpi > 0.) {
+                stats.push(("Sensitivity", format!("{dpi:.0} DPI")));
+            }
+            if r.polling_read_only && r.polling_rates.is_empty() {
+                stats.push(("Polling rate", "Perfect Polling".to_string()));
+            } else if let Some(rate) = r.polling_hz {
+                stats.push(("Polling rate", format!("{rate:.0} Hz")));
+            }
+            if let Some(percent) = r.battery {
+                let label = if r.charging { "Battery · charging" } else { "Battery" };
+                stats.push((label, format!("{percent:.0}%")));
+            }
+            if let Some(link) = &r.connection {
+                stats.push(("Connection", link.clone()));
+            }
+            if !stats.is_empty() {
+                let mut strip = h_flex().w_full().items_start().px_2().py_4();
+                for (i, (label, value)) in stats.into_iter().enumerate() {
+                    strip = strip.child(
+                        div().flex().flex_col().min_w_0().flex_1().px_4().gap_1()
+                            .when(i > 0, |metric| metric.border_l_1().border_color(cx.theme().border))
+                            .child(div().text_xs().text_color(muted).child(label))
+                            .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(value)),
+                    );
+                }
+                hero = hero.child(div().px_6().child(divider(cx))).child(strip);
+            }
+        }
+        hero.on_click(cx.listener(move |this, _, _, cx| this.open_device(&key, cx))).into_any_element()
+    }
+
+    fn library_row(&self, tile: &Tile, cx: &mut Context<Self>) -> AnyElement {
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let key = tile.key.clone();
+        let button_key = key.clone();
+        let kind = tile_kind(tile);
+        let subtitle = match &tile.status {
+            TileStatus::Connected(r) => {
+                let mut parts = vec![kind];
+                parts.extend(r.connection.iter().cloned());
+                if let Some(battery) = r.battery {
+                    let charging = if r.charging { ", charging" } else { "" };
+                    parts.push(format!("{battery:.0}%{charging}"));
+                }
+                if let Some(rate) = r.polling_hz {
+                    parts.push(format!("{rate:.0} Hz"));
+                }
+                parts.join(" · ")
+            }
+            TileStatus::Connecting => format!("{kind} · Connecting…"),
+            TileStatus::Failed(error) => format!("{kind} · {error}"),
+            TileStatus::Idle => kind,
+        };
+        h_flex()
+            .id(SharedString::from(format!("tile-{key}")))
             .gap_4()
-            .overflow_y_scrollbar()
-            .child(header)
-            .when(!self.hid_blocked.is_empty(), |col| col.child(self.render_udev_card(cx)))
-            .child(body)
+            .px_4()
+            .py_2()
+            .cursor_pointer()
+            .hover(move |row| row.bg(Hsla { a: 0.045, ..fg }))
+            .child(self.library_art(Some(tile), 48., cx))
+            .child(
+                div().flex().flex_col().min_w_0().flex_1().gap_1()
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(tile_name(tile).to_string()))
+                    .child(div().text_xs().text_color(muted).child(subtitle)),
+            )
+            .child(
+                Button::new(SharedString::from(format!("tile-action-{key}")))
+                    .compact()
+                    .label(tile_action(tile))
+                    .disabled(matches!(tile.status, TileStatus::Connecting))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.open_device(&button_key, cx);
+                    })),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.open_device(&key, cx)))
             .into_any_element()
     }
 

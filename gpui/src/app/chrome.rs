@@ -29,9 +29,12 @@ pub(super) static DISCORD_SVG: &str = include_str!("../../assets/discord.svg");
 /// The Discord glyph drawn in `color`, so it follows the theme like the other
 /// sidebar icons instead of being a fixed brand blue. One image per colour.
 pub(super) fn themed_discord(color: Hsla) -> std::sync::Arc<Image> {
-    static CACHE: std::sync::Mutex<Vec<(u32, std::sync::Arc<Image>)>> = std::sync::Mutex::new(Vec::new());
+    static CACHE: std::sync::Mutex<Vec<(u32, std::sync::Arc<Image>)>> =
+        std::sync::Mutex::new(Vec::new());
     let rgba: Rgba = color.into();
-    let hex = ((rgba.r * 255.0).round() as u32) << 16 | ((rgba.g * 255.0).round() as u32) << 8 | (rgba.b * 255.0).round() as u32;
+    let hex = ((rgba.r * 255.0).round() as u32) << 16
+        | ((rgba.g * 255.0).round() as u32) << 8
+        | (rgba.b * 255.0).round() as u32;
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, image)) = cache.iter().find(|(h, _)| *h == hex) {
         return image.clone();
@@ -43,226 +46,259 @@ pub(super) fn themed_discord(color: Hsla) -> std::sync::Arc<Image> {
 }
 
 impl AppView {
-    /// One nav row: icon and label, a tinted fill and an accent bar when active.
-    pub(super) fn nav_row(&self, id: &'static str, icon: IconName, label: &str, active: bool, collapsed: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn nav_row(&self, id: &'static str, page: Page, cx: &mut Context<Self>) -> Stateful<Div> {
+        let active = self.page == page;
+        let collapsed = self.sidebar_collapsed;
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
-        let accent = cx.theme().primary;
+        let tile = div()
+            .size(px(26.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(7.))
+            .bg(if active { fg } else { Hsla { a: 0.07, ..fg } })
+            .child(Icon::new(page.icon()).size(px(15.)).text_color(if active {
+                Hsla { a: 1.0, ..cx.theme().background }
+            } else {
+                fg
+            }));
         div()
             .id(id)
-            .relative()
             .cursor_pointer()
             .flex()
-            .flex_row()
             .items_center()
-            .when(collapsed, |row| row.justify_center())
-            .gap_3()
-            .h(px(40.))
-            .px_3()
-            .rounded_lg()
-            .text_sm()
-            .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-            .text_color(if active { fg } else { muted })
-            .when(active, |row| row.bg(Hsla { a: 0.16, ..accent }))
-            .when(!active, |row| row.hover(|h| h.bg(Hsla { a: 0.07, ..fg }).text_color(fg)))
-            .when(active, |row| {
+            .h(px(42.))
+            .px(px(7.))
+            .gap(px(10.))
+            .rounded(px(8.))
+            .when(collapsed, |row| {
+                row.justify_center().tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(page.label()).build(window, cx)
+                })
+            })
+            .when(!active, |row| {
+                row.bg(Hsla {
+                    a: self.motion.hover_alpha(id),
+                    ..fg
+                })
+            })
+            .on_hover(cx.listener(move |this, inside: &bool, _, cx| {
+                this.motion.hover(id, *inside, cx.reduce_motion());
+                cx.notify();
+            }))
+            .active(move |row| row.bg(Hsla { a: 0.12, ..fg }))
+            .child(tile)
+            .when(!collapsed, |row| {
                 row.child(
                     div()
-                        .absolute()
-                        .left(px(-6.))
-                        .top(px(10.))
-                        .w(px(3.))
-                        .h(px(20.))
-                        .rounded_full()
-                        .bg(accent),
+                        .text_sm()
+                        .text_color(if active { fg } else { muted })
+                        .font_weight(if active {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .child(page.label()),
                 )
             })
-            .child(Icon::new(icon).size(px(18.)).text_color(if active { accent } else { muted }))
-            .when(!collapsed, |row| row.child(label.to_string()))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                match page {
+                    Page::Overview => this.devices.open = None,
+                    Page::UsbMap => this.ensure_usb_topology(cx),
+                    Page::Games => this.profile_editor = None,
+                    Page::Plugins => this.plugin_open = None,
+                    _ => {}
+                }
+                this.set_page(page, cx);
+            }))
     }
 
-    /// A footer row (Updates, About, Help & Feedback, Settings): an icon, a
-    /// title with an optional subtitle, and a chevron. `highlight` draws an
-    /// accent indicator (used when an app update is available).
-    pub(super) fn footer_row(
+    fn utility_row(
         &self,
         id: &'static str,
+        label: &'static str,
         glyph: AnyElement,
-        title: &str,
-        subtitle: Option<&str>,
-        active: bool,
-        highlight: bool,
-        collapsed: bool,
+        page: Option<Page>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
-        let accent = cx.theme().primary;
+        let active = page == Some(self.page);
+        let available = page == Some(Page::Updates) && self.update_available.is_some();
+        let collapsed = self.sidebar_collapsed;
+        let hint = match page {
+            Some(Page::Updates) => self.update_available.as_ref().map_or_else(
+                || format!("v{APP_VERSION} · Release notes"),
+                |info| format!("Update available · v{}", info.version),
+            ),
+            Some(Page::About) => "Credits & sponsors".into(),
+            None => "Help & Feedback · Join the community server".into(),
+            _ => label.into(),
+        };
         div()
             .id(id)
-            .cursor_pointer()
             .flex()
-            .flex_row()
             .items_center()
+            .h(px(36.))
+            .px(px(9.))
+            .gap(px(11.))
+            .rounded(px(7.))
+            .cursor_pointer()
             .when(collapsed, |row| row.justify_center())
-            .gap_3()
-            .px_3()
-            .py_2p5()
-            .when(active, |row| row.bg(Hsla { a: 0.14, ..accent }))
-            .when(!active && highlight, |row| {
-                row.bg(Hsla { a: 0.08, ..accent })
-                    .hover(move |h| h.bg(Hsla { a: 0.14, ..accent }))
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(hint.clone()).build(window, cx)
             })
-            .when(!active && !highlight, |row| row.hover(|h| h.bg(Hsla { a: 0.06, ..fg })))
-            .child(div().w(px(22.)).flex_none().flex().items_center().justify_center().child(glyph))
+            .when(active, |row| row.bg(Hsla { a: 0.10, ..fg }))
+            .when(!active, |row| {
+                row.bg(Hsla {
+                    a: self.motion.hover_alpha(id),
+                    ..fg
+                })
+            })
+            .on_hover(cx.listener(move |this, inside: &bool, _, cx| {
+                this.motion.hover(id, *inside, cx.reduce_motion());
+                cx.notify();
+            }))
+            .active(move |row| row.bg(Hsla { a: 0.12, ..fg }))
+            .child(
+                div()
+                    .relative()
+                    .size(px(22.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(glyph)
+                    .when(available && collapsed, |tile| {
+                        tile.child(
+                            div()
+                                .absolute()
+                                .right_0()
+                                .top_0()
+                                .size(px(6.))
+                                .rounded_full()
+                                .bg(cx.theme().primary),
+                        )
+                    }),
+            )
             .when(!collapsed, |row| {
                 row.child(
                     div()
-                        .flex()
-                        .flex_col()
                         .flex_1()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(if active || highlight { fg } else { muted })
-                                .child(title.to_string()),
-                        )
-                        .children(subtitle.map(|s| {
-                            div()
-                                .text_xs()
-                                .text_color(if highlight { accent } else { muted })
-                                .truncate()
-                                .child(s.to_string())
-                        })),
+                        .text_sm()
+                        .text_color(if active || available { fg } else { muted })
+                        .child(label),
                 )
-                .when(highlight, |row| {
-                    row.child(div().size(px(7.)).flex_none().rounded_full().bg(accent))
+                .when(available, |row| {
+                    row.child(div().size(px(7.)).rounded_full().bg(cx.theme().primary))
                 })
-                .child(Icon::new(IconName::ChevronRight).size(px(14.)).text_color(if highlight { accent } else { muted }))
             })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(page) = page {
+                    this.set_page(page, cx);
+                    if page == Page::About {
+                        this.refresh_credits_once(cx);
+                    }
+                } else {
+                    cx.open_url(DISCORD_INVITE_URL);
+                }
+            }))
     }
 
     pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let collapsed = self.sidebar_collapsed;
-        let fg = cx.theme().foreground;
-        let border = cx.theme().border;
-        let accent = cx.theme().primary;
-
-        let mut nav = div().flex().flex_col().gap_1();
-        for (id, page) in [
-            ("nav-overview", Page::Overview),
-            ("nav-usb-map", Page::UsbMap),
-            ("nav-games", Page::Games),
-            ("nav-plugins", Page::Plugins),
-            ("nav-supported", Page::Supported),
-        ] {
-            nav = nav.child(self.nav_row(id, page.icon(), page.label(), self.page == page, collapsed, cx).on_click(
-                cx.listener(move |this, _, _, cx| {
-                    // Choosing the page you are on goes back to its top level.
-                    match page {
-                        Page::Overview => this.devices.open = None,
-                        Page::UsbMap => this.ensure_usb_topology(cx),
-                        Page::Games => this.profile_editor = None,
-                        Page::Plugins => this.plugin_open = None,
-                        _ => {}
-                    }
-                    this.set_page(page, cx);
-                }),
-            ));
-        }
-
-        let discord = img(themed_discord(cx.theme().muted_foreground)).w(px(22.)).h(px(17.)).into_any_element();
-        let on_updates = self.page == Page::Updates;
-        let on_about = self.page == Page::About;
-        let on_settings = self.page == Page::Settings;
-        let has_update = self.update_available.is_some();
-        let tone = |active: bool| if active { accent } else { cx.theme().muted_foreground };
-        let updates_glyph = Icon::new(Page::Updates.icon()).size(px(18.)).text_color(tone(on_updates || has_update));
-        let updates_icon: AnyElement = if has_update && collapsed {
+        let muted = cx.theme().muted_foreground;
+        let line = cx.theme().border;
+        let group = |label: &'static str| {
             div()
-                .relative()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(updates_glyph)
-                .child(
-                    div()
-                        .absolute()
-                        .top(px(-2.))
-                        .right(px(-2.))
-                        .size(px(7.))
-                        .rounded_full()
-                        .bg(accent),
-                )
-                .into_any_element()
-        } else {
-            updates_glyph.into_any_element()
+                .px_2()
+                .pb_1()
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(muted)
+                .child(label)
         };
-        let updates_subtitle = match &self.update_available {
-            Some(info) => format!("Update available · v{}", info.version),
-            None => format!("v{APP_VERSION} · Release notes"),
-        };
-        let about_icon = Icon::new(Page::About.icon()).size(px(18.)).text_color(tone(on_about)).into_any_element();
-        let gear = Icon::new(Page::Settings.icon()).size(px(18.)).text_color(tone(on_settings)).into_any_element();
-        let footer = div()
+        let mut nav = div().relative().flex().flex_col();
+        for (label, entries) in [
+            (
+                "Workspace",
+                &[("nav-overview", Page::Overview), ("nav-games", Page::Games)][..],
+            ),
+            (
+                "Library",
+                &[
+                    ("nav-usb-map", Page::UsbMap),
+                    ("nav-supported", Page::Supported),
+                    ("nav-plugins", Page::Plugins),
+                ][..],
+            ),
+        ] {
+            nav = nav.child(
+                div()
+                    .flex_none()
+                    .h(px(if collapsed { 14. } else { 32. }))
+                    .flex()
+                    .flex_col()
+                    .justify_end()
+                    .when(!collapsed, |header| header.child(group(label)))
+                    .when(collapsed && label == "Library", |header| {
+                        header
+                            .mx_2()
+                            .my_0()
+                            .justify_center()
+                            .child(div().h(px(1.)).bg(line))
+                    }),
+            );
+            for &(id, page) in entries {
+                nav = nav.child(self.nav_row(id, page, cx));
+            }
+        }
+        let mut footer = div()
             .flex()
             .flex_col()
-            .rounded_xl()
-            .border_1()
-            .border_color(Hsla { a: 0.8, ..border })
-            .bg(Hsla { a: 0.04, ..fg })
-            .overflow_hidden()
-            .child(
-                self.footer_row("footer-updates", updates_icon, "Updates", Some(&updates_subtitle), on_updates, has_update, collapsed, cx)
-                    .rounded_t_xl()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.set_page(Page::Updates, cx);
-                    })),
-            )
-            .child(div().h(px(1.)).w_full().bg(Hsla { a: 0.8, ..border }))
-            .child(
-                self.footer_row("footer-about", about_icon, "About", Some("Credits & sponsors"), on_about, false, collapsed, cx)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.set_page(Page::About, cx);
-                        this.refresh_credits_once(cx);
-                    })),
-            )
-            .child(div().h(px(1.)).w_full().bg(Hsla { a: 0.8, ..border }))
-            .child(
-                self.footer_row("footer-discord", discord, "Help & Feedback", Some("Join the community server"), false, false, collapsed, cx)
-                    .on_click(cx.listener(|_, _, _, cx| cx.open_url(DISCORD_INVITE_URL))),
-            )
-            .child(div().h(px(1.)).w_full().bg(Hsla { a: 0.8, ..border }))
-            .child(
-                self.footer_row("footer-settings", gear, Page::Settings.label(), None, self.page == Page::Settings, false, collapsed, cx)
-                    .rounded_b_xl()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.set_page(Page::Settings, cx);
-                    })),
-            );
-        let _ = accent;
-
+            .gap(px(1.))
+            .pt_2()
+            .border_t_1()
+            .border_color(line);
+        for (id, label, page) in [
+            ("footer-settings", "Settings", Some(Page::Settings)),
+            ("footer-updates", "Updates", Some(Page::Updates)),
+            ("footer-discord", "Help & Feedback", None),
+            ("footer-about", "About", Some(Page::About)),
+        ] {
+            let icon = match page {
+                Some(p) => Icon::new(p.icon())
+                    .size(px(16.))
+                    .text_color(muted)
+                    .into_any_element(),
+                None => img(themed_discord(muted))
+                    .w(px(17.))
+                    .h(px(14.))
+                    .into_any_element(),
+            };
+            footer = footer.child(self.utility_row(id, label, icon, page, cx));
+        }
         div()
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(if collapsed { SIDEBAR_COLLAPSED_W } else { SIDEBAR_W }))
+            .w(px(if collapsed {
+                SIDEBAR_COLLAPSED_W
+            } else {
+                SIDEBAR_W
+            }))
             .h_full()
-            .px_3()
-            .pt_3()
+            .px(px(if collapsed { 8. } else { 12. }))
+            .pt_1()
             .pb_3()
-            .gap_6()
-            .child(nav)
+            .child(div().relative().children(self.nav_selection(cx)).child(nav))
             .child(div().flex_1())
             .child(footer)
     }
 
     pub(super) fn render_titlebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        // Badge fade mirrors the theme-transition feel: 380ms in `App.css`
-        // is the full-theme swap; a hover reveal reads better faster.
-        const BADGE_FADE: Duration = Duration::from_millis(160);
         let hovered = self.badge_hovered;
         let collapsed = self.sidebar_collapsed;
         // The sidebar toggle lives here, just after the window buttons.
@@ -270,8 +306,16 @@ impl AppView {
             .ghost()
             .compact()
             .icon(IconName::Menu)
-            .accessibility_label(if collapsed { "Expand sidebar" } else { "Collapse sidebar" })
-            .tooltip(if collapsed { "Expand sidebar" } else { "Collapse sidebar" })
+            .accessibility_label(if collapsed {
+                "Expand sidebar"
+            } else {
+                "Collapse sidebar"
+            })
+            .tooltip(if collapsed {
+                "Expand sidebar"
+            } else {
+                "Collapse sidebar"
+            })
             .on_click(cx.listener(|this, _, _, cx| {
                 this.sidebar_collapsed = !this.sidebar_collapsed;
                 cx.notify();
@@ -282,64 +326,72 @@ impl AppView {
         };
         let fg = cx.theme().foreground;
         let border = cx.theme().border;
+        static MARK: std::sync::LazyLock<std::sync::Arc<Image>> = std::sync::LazyLock::new(|| {
+            std::sync::Arc::new(Image::from_bytes(
+                ImageFormat::Svg,
+                include_bytes!("../../assets/logo-mark.svg").to_vec(),
+            ))
+        });
         let brand = h_flex()
             .id("title-brand")
             .items_center()
             .gap_2()
-            .px_1()
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 this.badge_hovered = *hovered;
                 cx.notify();
             }))
             .child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(fg)
-                    .child("OpenMouse Desktop"),
+                img(MARK.clone())
+                    .w(px(15.))
+                    .h(px(23.))
+                    .object_fit(ObjectFit::Contain),
             )
             .child(
                 div()
-                    .text_xs()
-                    .px_1p5()
-                    .py_0p5()
-                    .rounded_full()
-                    .border_1()
-                    .border_color(Hsla { a: 0.35, ..border })
-                    .bg(Hsla { a: 0.08, ..fg })
-                    .text_color(cx.theme().muted_foreground)
-                    .when(!hovered, |this| this.invisible())
-                    .with_animation(
-                        ElementId::NamedInteger("title-badge".into(), hovered as u64),
-                        Animation::new(BADGE_FADE)
-                            .with_easing(gpui_kit::base::animation::ease_out_cubic),
-                        move |this, delta| {
-                            // Fade + slight rise on enter, reversed on exit
-                            // via the keyed id retargeting the animation.
-                            let progress = if hovered { delta } else { 1.0 - delta };
-                            this.opacity(progress).top(px(-4.0 * (1.0 - progress)))
-                        },
-                    )
-                    .child(badge_label),
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(fg)
+                    .text_size(px(15.))
+                    .child("OpenMouse"),
             );
-        // The kit's bar is a Windows caption (drag) region, which turns clicks
-        // into window moves; occluding it makes the toggle a normal client hit.
-        // Collapsed, the sidebar strip is narrower than the name, so the text
-        // would straddle its edge; only the toggle stays over the strip.
-        h_flex().items_center().gap_1().child(
-            // Collapsed, the bar's 12px left inset is mirrored on the right so
-            // the button centres over the icon column below it.
-            div()
-                .occlude()
-                .when(collapsed, |slot| slot.w(px(SIDEBAR_COLLAPSED_W - 24.)).flex().justify_center())
-                .child(toggle),
-        ).when(!collapsed, |row| row.child(brand))
+        h_flex()
+            .items_center()
+            .gap_3()
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .w(px(if collapsed {
+                        SIDEBAR_COLLAPSED_W - 24.
+                    } else {
+                        SIDEBAR_W - 24.
+                    }))
+                    .when(collapsed, |row| row.justify_center())
+                    .when(!collapsed, |row| row.child(brand))
+                    .child(div().occlude().child(toggle)),
+            )
+            .when(!collapsed && hovered, |row| {
+                row.child(
+                    div()
+                        .px_2()
+                        .py_0p5()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(border)
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(badge_label),
+                )
+            })
     }
 
     /// The bottom-of-window message, if one is showing.
     pub(super) fn render_toast(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let toast = self.toast.as_ref()?;
-        let accent = if toast.error { cx.theme().danger } else { cx.theme().primary };
+        let accent = if toast.error {
+            cx.theme().danger
+        } else {
+            cx.theme().primary
+        };
         Some(
             div()
                 .absolute()
@@ -348,7 +400,7 @@ impl AppView {
                 .right_0()
                 .flex()
                 .justify_center()
-                .child(
+                .child(motion::appear(
                     div()
                         .max_w(px(560.))
                         .px_4()
@@ -356,16 +408,27 @@ impl AppView {
                         .rounded_lg()
                         .border_1()
                         .border_color(accent)
-                        .bg(Hsla { a: 1.0, ..cx.theme().sidebar })
+                        .bg(Hsla {
+                            a: 1.0,
+                            ..cx.theme().sidebar
+                        })
                         .shadow_lg()
                         .text_sm()
                         .text_color(cx.theme().foreground)
                         .flex()
                         .items_center()
                         .gap_2()
-                        .children((!toast.error).then(|| Icon::new(IconName::Check).size(px(16.)).text_color(accent)))
+                        .children(
+                            (!toast.error).then(|| {
+                                Icon::new(IconName::Check).size(px(16.)).text_color(accent)
+                            }),
+                        )
                         .child(toast.text.clone()),
-                )
+                    ElementId::NamedInteger("toast-arrival".into(), toast.id),
+                    260,
+                    14.,
+                    cx,
+                ))
                 .into_any_element(),
         )
     }

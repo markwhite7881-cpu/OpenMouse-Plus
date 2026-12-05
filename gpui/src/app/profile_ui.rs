@@ -533,53 +533,20 @@ impl AppView {
     ) -> AnyElement {
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
-        let border = Hsla { a: 0.55, ..cx.theme().border };
+        let border = cx.theme().border;
         let name = self.game_name(game_id);
         let target = self.profile_target();
         let game = self.games.iter().find(|g| g.id == game_id);
         let custom = game.is_some_and(|g| g.custom);
-        let art: AnyElement = if custom {
-            match crate::games::custom::icon_path(game_id).filter(|p| p.is_file()) {
-                Some(path) => img(path).size(px(44.)).rounded_md().flex_none().into_any_element(),
-                None => div()
-                    .size(px(44.))
-                    .rounded_md()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(Hsla { a: 0.14, ..cx.theme().primary })
-                    .text_base()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(cx.theme().primary)
-                    .child(game.map(|g| g.mark().to_string()).unwrap_or_else(|| "?".into()))
-                    .into_any_element(),
+        let art = game.map(|entry| {
+            let artwork = super::games_page::GameArtwork::for_game(entry);
+            let frame = artwork.render(42., 54., cx);
+            if entry.custom && !cx.reduce_motion() {
+                self.removal_dust.observe(frame, entry.id.clone(), artwork)
+            } else {
+                frame
             }
-        } else {
-            match game.and_then(crate::games::card_art_path) {
-                Some(path) => img(path)
-                    .w(px(44.))
-                    .h(px(58.))
-                    .rounded_md()
-                    .object_fit(ObjectFit::Cover)
-                    .flex_none()
-                    .into_any_element(),
-                None => div()
-                    .w(px(44.))
-                    .h(px(58.))
-                    .rounded_md()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(Hsla { a: 0.14, ..cx.theme().primary })
-                    .text_base()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(cx.theme().primary)
-                    .child(game.map(|g| g.mark().to_string()).unwrap_or_else(|| "?".into()))
-                    .into_any_element(),
-            }
-        };
+        });
 
         let target_tile = target.and_then(|i| self.devices.tiles.get(i));
         let active_profile = target_tile
@@ -593,16 +560,28 @@ impl AppView {
             (Some(exe), true) => format!("{exe} · {}", active_profile.describe()),
             (Some(exe), false) => exe,
             (None, true) => active_profile.describe(),
-            (None, false) => "No overrides yet".to_string(),
+            (None, false) => "No profile changes yet".to_string(),
         };
+        let live = target_tile.and_then(|tile| {
+            if self.profile_inflight.iter().any(|(id, key)| id == game_id && *key == tile.key) {
+                Some("Applying profile")
+            } else if self.profile_overrides.iter().any(|entry| entry.game_id == game_id && entry.device == tile.key) {
+                Some("Profile active")
+            } else if game.is_some_and(|g| g.running) {
+                Some("Game running")
+            } else {
+                None
+            }
+        });
 
         let mut toolbar = h_flex()
             .gap_2p5()
             .items_center()
-            .flex_none()
-            .px_3()
-            .py_1p5()
-            .rounded_xl()
+            .flex_wrap()
+            .max_w_full()
+            .px_2p5()
+            .py_2()
+            .rounded(px(9.))
             .border_1()
             .border_color(border)
             .bg(cx.theme().sidebar);
@@ -619,7 +598,7 @@ impl AppView {
                         h_flex()
                             .gap_2()
                             .items_center()
-                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(fg).child("Auto-apply"))
+                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(fg).child("Apply on launch"))
                             .child(
                                 Switch::new("profile-auto")
                                     .checked(active_profile.auto_apply)
@@ -667,6 +646,11 @@ impl AppView {
 
         let header = h_flex()
             .gap_3()
+            .flex_none()
+            .flex_wrap()
+            .pb_4()
+            .border_b_1()
+            .border_color(border)
             .items_center()
             .justify_between()
             .child(
@@ -674,6 +658,7 @@ impl AppView {
                     .gap_3()
                     .items_center()
                     .min_w_0()
+                    .max_w_full()
                     .child(
                         Button::new("profile-back")
                             .ghost()
@@ -687,14 +672,23 @@ impl AppView {
                                 cx.notify();
                             })),
                     )
-                    .child(art)
+                    .children(art)
                     .child(
                         div()
                             .flex()
                             .flex_col()
                             .min_w_0()
+                            .gap_0p5()
                             .child(self.render_profile_title(game_id, name, cx))
-                            .child(div().text_xs().text_color(muted).truncate().child(subtitle)),
+                            .child(
+                                h_flex().min_w_0().gap_2().flex_wrap()
+                                    .when_some(live, |row, state| row.child(
+                                        h_flex().gap_1p5()
+                                            .child(div().size(px(6.)).rounded_full().bg(cx.theme().success))
+                                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(fg).child(state)),
+                                    ))
+                                    .child(div().text_xs().text_color(muted).truncate().child(subtitle)),
+                            ),
                     ),
             )
             .when(has_toolbar, |row| row.child(toolbar));
@@ -712,7 +706,7 @@ impl AppView {
                 };
                 row = row.child(self.chip(
                     format!("pf-device-{}", tile.key),
-                    if has_profile { format!("{label} ●") } else { label },
+                    if has_profile { format!("{label} · Profile") } else { label },
                     target == Some(i),
                     cx,
                     move |this, cx| {
@@ -728,14 +722,20 @@ impl AppView {
                     },
                 ));
             }
-            h_flex().child(row).into_any_element()
+            h_flex().flex_none().gap_3().flex_wrap()
+                .child(div().text_xs().text_color(muted).child("Device"))
+                .child(row).into_any_element()
         });
 
         let body: AnyElement = match target_tile {
-            None => div()
-                .text_sm()
-                .text_color(muted)
-                .child("No device found. Connect a mouse and it will appear here.")
+            None => h_flex().p_4().gap_3().rounded(px(10.)).bg(cx.theme().sidebar)
+                .border_1().border_color(border)
+                .child(Icon::new(IconName::Mouse).size(px(22.)).text_color(muted))
+                .child(
+                    div().flex().flex_col().gap_0p5()
+                        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Connect a mouse"))
+                        .child(div().text_xs().text_color(muted).child("Its settings will appear here for this profile.")),
+                )
                 .into_any_element(),
             Some(tile) => {
                 let virtual_tile = tile_with_profile(tile, &active_profile);
@@ -748,7 +748,8 @@ impl AppView {
             .flex()
             .flex_col()
             .size_full()
-            .p_4()
+            .px_5()
+            .py_4()
             .gap_4()
             .overflow_hidden()
             .child(header)

@@ -44,6 +44,7 @@ mod receiver_panel;
 mod reconnect;
 mod safety;
 mod settings_page;
+mod support_page;
 mod stage_panel;
 mod status_icons;
 mod text_controls;
@@ -53,6 +54,7 @@ mod turnscale_panel;
 mod updates;
 mod usb_map_page;
 mod widgets;
+mod motion;
 
 use app_picker::AppPicker;
 use appearance::*;
@@ -134,15 +136,17 @@ struct Toast {
     error: bool,
 }
 
-const PAGE_PAD: f32 = 16.0;
-const SIDEBAR_W: f32 = 264.0;
-const SIDEBAR_COLLAPSED_W: f32 = 72.0;
+const PAGE_PAD: f32 = 24.0;
+const SIDEBAR_W: f32 = 220.0;
+const SIDEBAR_COLLAPSED_W: f32 = 60.0;
 
 /// Root view: custom titlebar + icon sidebar + page content.
 /// Mirrors `FullDesktopView` (`TitleBar` + `AppSidebar` + page switch).
 pub struct AppView {
     page: Page,
     sidebar_collapsed: bool,
+    removal_dust: custom_games::RemovalDust,
+    motion: motion::ShellMotion,
     settings: Settings,
     games: Vec<Game>,
     devices: Devices,
@@ -305,6 +309,8 @@ impl AppView {
         let mut view = Self {
             page: Page::Overview,
             sidebar_collapsed: false,
+            removal_dust: Default::default(),
+            motion: motion::ShellMotion::default(),
             settings,
             games,
             devices: Devices::default(),
@@ -515,6 +521,8 @@ impl Default for AppView {
             stage_sent: 0,
             slider_seq: 0,
             sidebar_collapsed: false,
+            removal_dust: Default::default(),
+            motion: motion::ShellMotion::default(),
             settings: Settings::default(),
             games: Vec::new(),
             devices: Devices::default(),
@@ -766,6 +774,7 @@ impl AppView {
     /// Switch page programmatically; mirrors sidebar `on_click`.
     pub fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
         let leaving_marketplace = self.page == Page::Plugins && page != Page::Plugins;
+        self.motion.select(self.page, page, self.sidebar_collapsed);
         self.page = page;
         if leaving_marketplace {
             self.theme_studio = None;
@@ -909,57 +918,34 @@ impl AppView {
         )
     }
 
-    fn render_page(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        if self.page == Page::Settings {
+    fn render_page(&self, page: Page, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if page == Page::Settings {
             return self.render_settings(window, cx);
         }
-        if self.page == Page::Updates {
+        if page == Page::Updates {
             return self.render_updates(cx);
         }
-        if self.page == Page::About {
+        if page == Page::About {
             return self.render_about(cx);
         }
-        if self.page == Page::Plugins {
+        if page == Page::Plugins {
             return self.render_plugins(cx);
         }
-        if self.page == Page::Games {
+        if page == Page::Games {
             if let Some(id) = self.profile_editor.clone() {
                 let size = window.viewport_size();
                 return self.render_profile_editor(&id, size.width.into(), size.height.into(), cx);
             }
-            return self.render_games(cx);
+            return self.render_games(window.viewport_size().width.into(), cx);
         }
-        if self.page == Page::Overview {
+        if page == Page::Overview {
             let size = window.viewport_size();
             return self.render_overview(size.width.into(), size.height.into(), cx);
         }
-        if self.page == Page::UsbMap {
+        if page == Page::UsbMap {
             return self.render_usb_map(cx);
         }
-        let (title, body): (&str, &str) = match self.page {
-            Page::Supported => ("Supported mice", "Supported device catalog lives here."),
-            _ => unreachable!(),
-        };
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .p_4()
-            .gap_2()
-            .child(
-                div()
-                    .text_xl()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(cx.theme().foreground)
-                    .child(title),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(body),
-            )
-            .into_any_element()
+        self.render_support(cx)
     }
 }
 
@@ -1006,8 +992,18 @@ impl Render for AppView {
             },
             Decorations::Server => Edges::default(),
         };
+        let route = motion::Route::of(self);
+        let transition = self.motion.frame(route, window, cx.reduce_motion());
+        // The departing subtree lives behind an occluding layer for just the fade.
+        // It cannot receive a pointer event meant for the new page.
+        let departing = transition.outgoing.map(|(page, offset, alpha)| {
+            let body = self.motion.at_rest(|| self.render_page(page, window, cx));
+            div().id("departing-page").absolute().inset_0().top(px(offset)).opacity(alpha).child(body)
+        });
         let toast = self.render_toast(cx);
-        let ascii = self.render_ascii_background(window, cx);
+        let ascii = (self.settings.theme == ThemeChoice::Dynamic || self.settings.custom_theme.is_some())
+            .then(|| self.render_ascii_background(window, cx));
+        let removal_dust = self.removal_dust.overlay(self.page == Page::Games && self.profile_editor.is_none(), window, cx);
         let crash_notice = self.render_crash_notice(cx);
         let confirm = self.render_confirm(cx);
         let app_picker = self.render_app_picker(window, cx);
@@ -1021,8 +1017,8 @@ impl Render for AppView {
             .w(px(if self.sidebar_collapsed { SIDEBAR_COLLAPSED_W } else { SIDEBAR_W }))
             .border_r_1()
             .border_color(Hsla { a: 0.7, ..cx.theme().border })
-            .bg(Hsla { a: 0.35, ..cx.theme().sidebar });
-        div().relative().size_full().child(ascii).child(sidebar_backdrop).child(
+            .bg(Hsla { a: cx.theme().background.a, ..cx.theme().sidebar });
+        div().relative().size_full().children(ascii).child(sidebar_backdrop).child(
             div()
                 .flex()
                 .flex_col()
@@ -1056,11 +1052,16 @@ impl Render for AppView {
                                         .flex_1()
                                         .min_w_0()
                                         .min_h_0()
-                                        .child(self.render_page(window, cx)),
+                                        .relative().overflow_hidden()
+                                        .children(departing)
+                                        .child(div().occlude().size_full()
+                                            .child(div().relative().size_full().top(px(transition.offset)).opacity(transition.opacity)
+                                                .child(self.render_page(self.page, window, cx)))),
                                 ),
                         ),
                 ),
         )
+        .children(removal_dust)
         .children(crash_notice)
         .children(app_picker)
         // Last, so a message is never drawn underneath the page.
@@ -1087,3 +1088,6 @@ mod presence_device_tests {
         assert_eq!(choose_presence_device(&tiles, Some("wireless"), Some("wired"), false), Some(0));
     }
 }
+
+#[cfg(all(test, windows))]
+mod visual_tests;

@@ -4,6 +4,70 @@ use crate::turnscale_auto::Progress;
 use futures::StreamExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+struct GrainClock {
+    started: std::time::Instant,
+    frame_pending: std::cell::Cell<bool>,
+}
+
+// A fixed set of grains flows from a dense source into a thinning tail.
+// This is an activity glyph; accepted movements are reported by Progress.
+fn grain_position(index: usize, phase: f32) -> (f32, f32, f32) {
+    let seed = (index * 37 % 97) as f32 / 97.;
+    let travel = (phase + seed).rem_euclid(1.);
+    let x = travel * travel;
+    let lane = (index * 29 % 61) as f32 / 60. - 0.5;
+    let y = 0.5 + lane * (0.65 + 0.27 * x)
+        + 0.03 * (std::f32::consts::TAU * (travel + seed)).sin();
+    let alpha = (travel * 14.).min(1.) * (1. - x) * (0.45 + 0.45 * seed);
+    (x, y, alpha)
+}
+
+fn learning_grains(color: Hsla) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, cx| {
+            if !window.is_visible() || !window.content_mask().bounds.intersects(&bounds) {
+                return;
+            }
+            let mut phase = 0.35;
+            if !cx.reduce_motion() && window.is_window_active() {
+                let clock = window.use_keyed_state("learning-grain-clock", cx, |_, _| GrainClock {
+                    started: std::time::Instant::now(),
+                    frame_pending: std::cell::Cell::new(false),
+                });
+                let state = clock.read(cx);
+                phase = (state.started.elapsed().as_millis() % 1800) as f32 / 1800.;
+                if !state.frame_pending.replace(true) {
+                    let clock = clock.downgrade();
+                    let view = window.current_view();
+                    window.spawn(cx, async move |cx| {
+                        cx.background_executor().timer(Duration::from_millis(56)).await;
+                        let _ = cx.update(|window, cx| {
+                            if let Some(clock) = clock.upgrade() {
+                                clock.read(cx).frame_pending.set(false);
+                                if window.is_visible() && window.is_window_active() && !cx.reduce_motion() {
+                                    cx.notify(view);
+                                }
+                            }
+                        });
+                    }).detach();
+                }
+            }
+            for i in 0..64 {
+                let (x, y, alpha) = grain_position(i, phase);
+                let diameter = px(if i % 3 == 0 { 1.8 } else { 1.3 });
+                let origin = bounds.origin + point(
+                    (bounds.size.width - diameter) * x, (bounds.size.height - diameter) * y,
+                );
+                window.paint_quad(
+                    fill(Bounds::new(origin, size(diameter, diameter)), Hsla { a: alpha, ..color })
+                        .corner_radii(diameter / 2.),
+                );
+            }
+        },
+    ).w(px(74.)).h(px(17.)).flex_none()
+}
+
 pub(super) struct LocalSources {
     pub(super) steam: [Option<f64>; SOURCES.len()],
     pub(super) calibration: Option<Arc<Calibration>>,
@@ -84,6 +148,29 @@ pub(in crate::app) struct MatchPage {
 }
 
 impl MatchPage {
+    #[cfg(all(test, windows))]
+    pub(in crate::app) fn visual_fixture(target: (String, String)) -> Self {
+        Self {
+            target,
+            sources: Some(LocalSources { steam: [None; SOURCES.len()], calibration: None }),
+            _source_reader: Task::ready(()),
+            job: None,
+            notice: None,
+            pending_apply: None,
+        }
+    }
+
+    #[cfg(all(test, windows))]
+    pub(in crate::app) fn visual_learning(&mut self, profile: Option<GameProfile>, executables: Vec<String>) {
+        self.job = Some(Learning {
+            cancel: Arc::new(AtomicBool::new(false)),
+            purpose: Purpose::Match { requested: 38.1 },
+            profile,
+            executables,
+            progress: Some(Progress::default()),
+        });
+    }
+
     pub(super) fn is_learning(&self) -> bool {
         self.job.is_some()
     }
@@ -119,17 +206,21 @@ impl AppView {
                 Purpose::Match { .. } => "Learning this game's sensitivity",
                 Purpose::Reference { .. } => "Learning your reference",
             };
-            card = card.child(div().text_sm().child(action));
+            let mut activity = div().w_full().flex().flex_col().gap_2().p_3().rounded(px(8.))
+                .bg(Hsla { a: 0.05, ..cx.theme().foreground })
+                .child(h_flex().w_full().gap_2().justify_between().flex_wrap()
+                    .child(div().whitespace_nowrap().text_sm().font_weight(FontWeight::SEMIBOLD).child(action))
+                    .child(learning_grains(cx.theme().primary)));
             if let Some(progress) = job.progress {
-                card = card
-                    .child(note(progress.summary()))
-                    .child(note(format!("Play {name}. {}", progress.guidance())));
+                activity = activity
+                    .child(div().text_sm().child(format!("Play {name}. {}", progress.guidance())))
+                    .child(note(progress.summary()));
             } else {
-                card = card.child(note(format!(
+                activity = activity.child(note(format!(
                     "Checking mouse and game settings for {name}…"
                 )));
             }
-            return card.child(
+            return card.child(activity).child(
                 h_flex().child(
                     Button::new("turnscale-stop")
                         .compact()
@@ -144,42 +235,55 @@ impl AppView {
             );
         }
         if let Some(notice) = &page.notice {
-            card = card.child(div().text_sm().child(notice.clone()));
+            card = card.child(match_status(notice.clone(), cx));
         }
         let selected = self.selected_reference(target, readout, cx);
         let gain = profile
             .and_then(|p| p.turnscale_gain)
             .filter(|v| v.is_finite() && *v > 0.);
+        let mut metrics = h_flex().w_full().flex_wrap().gap_2();
         if let Some((source, requested)) = selected {
-            let label = source.map(|i| SOURCES[i].1).unwrap_or("Physical reference");
-            card = card.child(note(format!("{label} · {requested:.2} cm/360°")));
+            let label = source.map(|i| format!("{} reference", SOURCES[i].1)).unwrap_or("Reference distance".into());
+            metrics = metrics.child(match_metric(label, format!("{requested:.2}"), "cm/360°", cx));
         } else if page.sources.is_none() {
             card = card.child(note("Reading saved reference games…".into()));
         } else {
-            card = card.child(note("Open the profile of a game whose sensitivity feels right and select “Use this game as reference”.".into()));
+            card = card.child(match_status(
+                "To set your reference, open the game profile with your preferred sensitivity and select “Use this game as reference”.", cx,
+            ));
+        }
+        let verified_dpi = readout.dpi.filter(|_| readout.values_verified);
+        if let Some(dpi) = verified_dpi {
+            metrics = metrics.child(match_metric("Current mouse setting", format!("{dpi:.0}"), "DPI", cx));
+        }
+        if selected.is_some() || verified_dpi.is_some() {
+            card = card.child(metrics);
         }
         if let (Some(gain), Some((_, cm))) = (gain, selected) {
             if let Some(result) = hardware_match(cm, 1., gain, bounds) {
-                card = card.child(note(format!(
-                    "Using this game’s previous sensitivity · {:.0} DPI gives {:.2} cm/360°.",
-                    result.dpi, result.achieved
-                )));
+                card = card.child(
+                    h_flex().items_baseline().gap_2().flex_wrap()
+                        .child(match_label("Previous match", cx))
+                        .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(
+                            format!("{:.0} DPI · {:.2} cm/360°", result.dpi, result.achieved),
+                        )),
+                );
             }
         }
         if steam_game {
-            card = card.child(note(format!("Uses {name}’s saved Steam sensitivity when available. Otherwise, play {name} and make short left and right turns.")));
+            card = card.child(note(format!("OpenMouse reads {name}’s saved Steam sensitivity when available. For an in-game measurement, make short left and right turns.")));
         } else {
             card = card.child(note(format!("To measure {name}, play at hip fire and make short left and right turns at different speeds.")));
         }
         let enabled = readout.values_verified;
         if !enabled {
-            card = card.child(note("Reconnect the mouse to verify its current DPI before learning or applying a match.".into()));
+            card = card.child(match_status("Reconnect the mouse to verify its current DPI before learning or applying a match.", cx));
         }
-        let mut actions = h_flex().flex_wrap().gap_2();
+        let mut actions = h_flex().w_full().flex_wrap().gap_2();
         if gain.is_some() {
             actions = actions.child(
                 Button::new("turnscale-apply-learned")
-                    .primary()
+                    .when(selected.is_some(), |button| button.primary())
                     .compact()
                     .label("Apply reference")
                     .disabled(!enabled || selected.is_none())
@@ -202,12 +306,13 @@ impl AppView {
             .disabled(!enabled || selected.is_none())
             .on_click(cx.listener(|this, _, _, cx| this.start_learning(false, false, cx)));
         if gain.is_none() {
-            actions = actions.child(learn.primary());
+            actions = actions.child(learn.when(selected.is_some(), |button| button.primary()));
         } else if !steam_game {
             actions = actions.child(learn);
         }
         actions = actions.child(
             Button::new("turnscale-learn-reference")
+                .when(selected.is_none(), |button| button.primary())
                 .compact()
                 .label("Use this game as reference")
                 .disabled(!enabled)
@@ -249,6 +354,9 @@ impl AppView {
             h_flex()
                 .gap_2()
                 .flex_wrap()
+                .pt_2()
+                .border_t_1()
+                .border_color(cx.theme().border)
                 .child(
                     Button::new("turnscale-reference")
                         .ghost()
@@ -277,7 +385,7 @@ impl AppView {
                         } else if yaw(&target.0).is_some() {
                             "Calculate DPI"
                         } else {
-                            "Advanced"
+                            "Advanced calculator"
                         })
                         .disabled(page.sources.is_none())
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -793,6 +901,23 @@ mod tests {
         atomic::{AtomicBool, Ordering},
         Arc,
     };
+
+    #[test]
+    fn activity_grains_stay_in_bounds_and_loop_continuously() {
+        for i in 0..64 {
+            for step in 0..32 {
+                let phase = step as f32 / 32.;
+                let (x, y, alpha) = super::grain_position(i, phase);
+                assert!([x, y, alpha].iter().all(|v| (0.0..=1.0).contains(v)));
+                let (next_x, next_y, next_alpha) = super::grain_position(i, phase + 1.);
+                assert!((x - next_x).abs() < 1e-5);
+                assert!((y - next_y).abs() < 1e-5);
+                assert!((alpha - next_alpha).abs() < 1e-5);
+            }
+        }
+        assert_eq!(super::grain_position(0, 0.).2, 0.);
+        assert!(super::grain_position(0, 0.999).2 < 0.01);
+    }
 
     fn learning_view() -> AppView {
         let game: Game = serde_json::from_value(json!({

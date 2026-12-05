@@ -1,7 +1,7 @@
 //! Optional integrations: a tile for each, and its own page of settings.
 
 use super::*;
-use super::settings_page::{settings_card, settings_divider, ROW_INDENT};
+use super::settings_page::{page_heading, settings_card, settings_divider, ROW_INDENT};
 
 const SITE_URL: &str = "https://openmouse.app";
 /// Stands in for a game in the preview while none is running.
@@ -15,10 +15,10 @@ fn verified(cx: &App) -> Div {
         .items_center()
         .px_2()
         .py_0p5()
-        .rounded_full()
-        .bg(Hsla { a: 0.14, ..accent })
+        .rounded_md()
+        .bg(Hsla { a: 0.08, ..accent })
         .child(Icon::new(IconName::BadgeCheck).size(px(12.)).text_color(accent))
-        .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(accent).child("Verified by OpenMouse"))
+        .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(cx.theme().foreground).child("Verified by OpenMouse"))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -57,26 +57,15 @@ impl Plugin {
             Plugin::Discord => img(super::chrome::themed_discord(accent)).w(px(24.)).h(px(18.)).into_any_element(),
         };
         div()
-            .size(px(44.))
+            .size(px(38.))
             .flex_none()
             .rounded_lg()
-            .bg(Hsla { a: 0.14, ..accent })
+            .bg(Hsla { a: 0.09, ..accent })
             .flex()
             .items_center()
             .justify_center()
             .child(glyph)
     }
-}
-
-fn heading(title: &'static str, description: &'static str, cx: &App) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .flex_1()
-        .min_w_0()
-        .gap_0p5()
-        .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(cx.theme().foreground).child(title))
-        .child(div().text_xs().text_color(cx.theme().muted_foreground).child(description))
 }
 
 impl AppView {
@@ -97,11 +86,11 @@ impl AppView {
                     .overflow_y_scrollbar()
                     .child(
                         body.w_full()
-                            .when(narrow, |d| d.max_w(rems(48.)))
-                            .p_6()
+                            .max_w(px(if narrow { 920. } else { 1180. }))
+                            .p(px(PAGE_PAD))
                             .flex()
                             .flex_col()
-                            .gap_6(),
+                            .gap_5(),
                     ),
             );
         if self.marketplace_auth_modal {
@@ -115,7 +104,7 @@ impl AppView {
         let muted = cx.theme().muted_foreground;
         let accent = cx.theme().primary;
         let border = cx.theme().border;
-        let surface = cx.theme().sidebar;
+        let surface = cx.theme().group_box;
         let waiting = self.marketplace_signing_in;
 
         div()
@@ -460,12 +449,7 @@ impl AppView {
     }
 
     fn render_marketplace_home(&self, cx: &mut Context<Self>) -> Div {
-        let muted = cx.theme().muted_foreground;
-        let tabs = h_flex()
-            .gap_1()
-            .p_1()
-            .rounded_lg()
-            .bg(Hsla { a: 0.08, ..cx.theme().foreground })
+        let tabs = segmented(cx)
             .child(self.chip(
                 "marketplace-tab-plugins".into(),
                 "Plugins".into(),
@@ -487,29 +471,14 @@ impl AppView {
                 },
             ));
 
-        let header = h_flex()
-            .justify_between()
-            .items_center()
-            .flex_wrap()
-            .gap_3()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("Marketplace"))
-                    .child(div().text_sm().text_color(muted).child(match self.marketplace_tab {
-                        MarketplaceTab::Plugins => "Optional integrations and extensions. Choose one to set it up.",
-                        MarketplaceTab::Themes => "Community CSS themes and your local themes folder.",
-                    })),
-            )
-            .child(tabs);
-
         let content = match self.marketplace_tab {
             MarketplaceTab::Plugins => self.render_plugin_tiles(cx),
             MarketplaceTab::Themes => self.render_themes_tab(cx),
         };
-        div().child(header).child(content)
+        div()
+            .child(page_heading("Marketplace", "Plugins and themes for OpenMouse.", cx))
+            .child(tabs)
+            .child(content)
     }
 
     fn render_themes_tab(&self, cx: &mut Context<Self>) -> Div {
@@ -518,7 +487,7 @@ impl AppView {
         let accent = cx.theme().primary;
         let border = cx.theme().border;
         let danger = cx.theme().danger;
-        let surface = Hsla { a: 0.82, ..cx.theme().sidebar };
+        let surface = cx.theme().group_box;
 
         // Mini-app preview banner rendered directly from the theme's 5 swatches:
         // [bg, sidebar, muted/card, accent, fg]
@@ -640,24 +609,11 @@ impl AppView {
                     .gap_2()
                     .items_center()
                     .child(
-                        div()
-                            .id("new-theme-template")
-                            .h(px(32.))
-                            .px_3()
-                            .rounded_lg()
-                            .border_1()
-                            .border_color(Hsla { a: 0.5, ..accent })
-                            .bg(Hsla { a: 0.18, ..accent })
-                            .hover(move |b| b.bg(Hsla { a: 0.28, ..accent }))
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(fg)
-                            .child(Icon::new(IconName::Plus).size(px(13.)).text_color(accent))
-                            .child("Create theme")
+                        Button::new("new-theme-template")
+                            .compact()
+                            .primary()
+                            .icon(IconName::Plus)
+                            .label("Create theme")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_theme_studio(None, window, cx);
                             })),
@@ -837,12 +793,13 @@ impl AppView {
                 local_grid = local_grid.child(
                     div()
                         .w(px(320.))
+                        .max_w_full()
                         .flex()
                         .flex_col()
                         .justify_between()
                         .gap_3()
                         .p_4()
-                        .rounded_xl()
+                        .rounded_lg()
                         .border_1()
                         .border_color(if active { accent } else { Hsla { a: 0.55, ..border } })
                         .bg(surface)
@@ -964,12 +921,13 @@ impl AppView {
             catalog_grid = catalog_grid.child(
                 div()
                     .w(px(320.))
+                    .max_w_full()
                     .flex()
                     .flex_col()
                     .justify_between()
                     .gap_3()
                     .p_4()
-                    .rounded_xl()
+                    .rounded_lg()
                     .border_1()
                     .border_color(if is_active || is_previewing { accent } else { Hsla { a: 0.55, ..border } })
                     .bg(surface)
@@ -1227,7 +1185,7 @@ impl AppView {
 
     fn render_plugin_banner(&self, plugin: Plugin, cx: &App) -> Div {
         let bg = cx.theme().background;
-        let card = cx.theme().sidebar;
+        let card = cx.theme().group_box;
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
         let accent = cx.theme().primary;
@@ -1302,7 +1260,7 @@ impl AppView {
 
         div()
             .w_full()
-            .h(px(112.))
+            .h(px(120.))
             .rounded_lg()
             .overflow_hidden()
             .border_1()
@@ -1319,36 +1277,26 @@ impl AppView {
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
         let accent = cx.theme().primary;
-        let border = cx.theme().border;
-        let surface = Hsla { a: 0.82, ..cx.theme().sidebar };
-
-        let mut tiles = h_flex().flex_wrap().gap_4().items_stretch();
+        let mut tiles = h_flex().flex_wrap().gap_3().items_stretch().max_w(px(900.));
         for plugin in Plugin::ALL {
             let active = match plugin {
                 Plugin::Obs => self.settings.obs_overlay && self.obs.is_running(),
                 Plugin::Discord => self.settings.discord_presence && self.presence.is_connected(),
             };
             tiles = tiles.child(
-                div()
+                panel(cx)
                     .id(plugin.name())
-                    .w(px(320.))
+                    .min_w(px(280.))
+                    .flex_1()
                     .cursor_pointer()
-                    .flex()
-                    .flex_col()
                     .justify_between()
                     .gap_3()
-                    .p_4()
-                    .rounded_xl()
-                    .border_1()
-                    .border_color(if active { accent } else { Hsla { a: 0.55, ..border } })
-                    .bg(surface)
                     .hover(move |tile| tile.border_color(accent))
                     .child(
                         div()
                             .flex()
                             .flex_col()
                             .gap_3()
-                            .child(self.render_plugin_banner(plugin, cx))
                             .child(
                                 div()
                                     .flex()
@@ -1379,27 +1327,27 @@ impl AppView {
                                                             .text_color(accent),
                                                     ),
                                             )
-                                            .child(self.plugin_state(plugin, cx)),
+                                            .child(div().text_xs().text_color(muted).child("Built-in")),
                                     )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(muted)
-                                            .child("by OpenMouse · Built-in"),
-                                    )
-                                    .child(div().text_xs().text_color(muted).child(plugin.about())),
-                            ),
+                                    .child(div().text_sm().text_color(muted).child(plugin.about())),
+                            )
+                            .child(self.render_plugin_banner(plugin, cx)),
                     )
                     .child(
-                        Button::new(SharedString::from(format!("configure-plugin-{}", plugin.name())))
-                            .w_full()
-                            .compact()
-                            .when(active, |b| b.primary())
-                            .label("Configure")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.plugin_open = Some(plugin);
-                                cx.notify();
-                            })),
+                        h_flex()
+                            .items_center()
+                            .justify_between()
+                            .child(self.plugin_state(plugin, cx))
+                            .child(
+                                Button::new(SharedString::from(format!("configure-plugin-{}", plugin.name())))
+                                    .compact()
+                                    .when(active, |b| b.primary())
+                                    .label("Configure")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.plugin_open = Some(plugin);
+                                        cx.notify();
+                                    })),
+                            ),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.plugin_open = Some(plugin);
@@ -1407,17 +1355,7 @@ impl AppView {
                     })),
             );
         }
-        div()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .child(tiles)
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child("Community plugins will join this Marketplace in a future update."),
-            )
+        tiles
     }
 
     fn render_plugin(&self, plugin: Plugin, cx: &mut Context<Self>) -> Div {
@@ -1442,21 +1380,19 @@ impl AppView {
                     .label("openmouse.app")
                     .on_click(cx.listener(|_, _, _, cx| cx.open_url(SITE_URL))),
             );
-        let card = settings_card(cx)
-            .child(
-                h_flex()
-                    .gap_3()
-                    .items_center()
-                    .child(plugin.mark(cx))
-                    .child(heading(plugin.name(), plugin.about(), cx))
-                    .child(verified(cx)),
-            )
-            .child(settings_divider(cx));
+        let title = h_flex()
+            .gap_3()
+            .items_center()
+            .flex_wrap()
+            .child(plugin.mark(cx))
+            .child(page_heading(plugin.name(), plugin.about(), cx).flex_1())
+            .child(verified(cx));
+        let card = settings_card(cx);
         let card = match plugin {
             Plugin::Obs => self.render_obs_plugin(card, cx),
             Plugin::Discord => self.render_discord_plugin(card, cx),
         };
-        div().child(top).child(card)
+        div().child(top).child(title).child(card)
     }
 
     fn render_discord_plugin(&self, mut card: Div, cx: &mut Context<Self>) -> Div {

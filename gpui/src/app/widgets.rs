@@ -17,7 +17,7 @@ pub(super) fn accent_badge(text: impl Into<SharedString>, accent: Hsla, ink: Hsl
         .rounded_full()
         .text_xs()
         .font_weight(FontWeight::MEDIUM)
-        .bg(Hsla { a: 0.20, ..accent })
+        .bg(Hsla { a: 0.12, ..accent })
         .text_color(ink)
         .child(div().size(px(6.)).flex_none().rounded_full().bg(accent))
         .child(text.into())
@@ -29,9 +29,9 @@ pub(super) fn segmented(cx: &App) -> Div {
         .flex_wrap()
         .self_start()
         .gap_0p5()
-        .p_0p5()
-        .rounded_lg()
-        .bg(Hsla { a: 0.05, ..cx.theme().foreground })
+        .p(px(3.))
+        .rounded(px(8.))
+        .bg(Hsla { a: 0.07, ..cx.theme().foreground })
 }
 
 /// The surface a group of settings sits on: solid enough that the backdrop art
@@ -42,10 +42,10 @@ pub(super) fn panel(cx: &App) -> Div {
         .flex_col()
         .gap_3()
         .p_4()
-        .rounded_xl()
+        .rounded(px(12.))
         .border_1()
-        .border_color(Hsla { a: 0.55, ..cx.theme().border })
-        .bg(Hsla { a: 0.82, ..cx.theme().sidebar })
+        .border_color(cx.theme().border)
+        .bg(cx.theme().group_box)
 }
 
 impl AppView {
@@ -60,7 +60,7 @@ impl AppView {
                 let bytes = include_bytes!("../../assets/unknown-keyboard.png");
                 std::sync::Arc::new(Image::from_bytes(ImageFormat::Png, bytes.to_vec()))
             });
-            return frame.child(img(PICTURE.clone()).size_full().object_fit(ObjectFit::Contain));
+            return frame.child(img(PICTURE.clone()).absolute().top_0().left_0().size(px(side)).object_fit(ObjectFit::Contain));
         }
         let Some(art) = &tile.art else { return frame };
         let image = img(art.path.clone());
@@ -80,7 +80,7 @@ impl AppView {
                         .object_fit(ObjectFit::Fill),
                 )
             }
-            None => frame.child(image.size_full().object_fit(ObjectFit::Contain)),
+            None => frame.child(image.absolute().top_0().left_0().size(px(side)).object_fit(ObjectFit::Contain)),
         }
     }
 
@@ -93,7 +93,6 @@ impl AppView {
         cx: &mut Context<Self>,
         on_click: impl Fn(&mut Self, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
-        let primary = cx.theme().primary;
         let fg = cx.theme().foreground;
         div()
             .id(SharedString::from(id))
@@ -102,7 +101,7 @@ impl AppView {
             .py_1()
             .rounded_md()
             .text_sm()
-            .when(selected, |chip| chip.bg(Hsla { a: 0.22, ..primary }).font_weight(FontWeight::MEDIUM).text_color(fg))
+            .when(selected, |chip| chip.bg(fg).font_weight(FontWeight::SEMIBOLD).text_color(Hsla { a: 1.0, ..cx.theme().background }))
             .when(!selected, |chip| {
                 chip.text_color(cx.theme().muted_foreground)
                     .hover(move |chip| chip.bg(Hsla { a: 0.07, ..fg }).text_color(fg))

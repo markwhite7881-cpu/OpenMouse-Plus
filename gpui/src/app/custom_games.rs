@@ -5,6 +5,9 @@ use super::*;
 use crate::games::custom::{self, AddError};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 
+mod removal_dust;
+pub(super) use removal_dust::RemovalDust;
+
 /// The inline name editor for a custom entry's profile header.
 pub(super) struct NameEditor {
     id: String,
@@ -115,6 +118,7 @@ impl AppView {
         self.profiles.remove_game(id);
         self.profiles.save();
         if self.profile_editor.as_deref() == Some(id) {
+            self.removal_dust.start(id, cx.reduce_motion());
             self.profile_editor = None;
         }
         self.restart_game_watcher(cx);
@@ -179,7 +183,9 @@ impl AppView {
                 return h_flex()
                     .gap_2()
                     .items_center()
-                    .child(div().w(px(220.)).child(Input::new(&editor.state)))
+                    .flex_wrap()
+                    .max_w_full()
+                    .child(div().w(px(190.)).max_w_full().child(Input::new(&editor.state)))
                     .child(
                         Button::new("custom-rename-save")
                             .primary()
@@ -204,11 +210,14 @@ impl AppView {
                 .gap_2()
                 .items_center()
                 .min_w_0()
-                .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).text_color(fg).truncate().child(name))
+                .child(div().text_size(px(24.)).font_weight(FontWeight::SEMIBOLD).text_color(fg).truncate().child(name))
                 .child(
                     Button::new("custom-rename-open")
+                        .ghost()
                         .compact()
-                        .label("Rename")
+                        .icon(IconName::Pencil)
+                        .tooltip("Rename application")
+                        .accessibility_label("Rename application")
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Some(editor) = &mut this.name_editor {
                                 editor.editing = true;
@@ -219,7 +228,7 @@ impl AppView {
                 .into_any_element();
         }
         div()
-            .text_xl()
+            .text_size(px(24.))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(fg)
             .truncate()

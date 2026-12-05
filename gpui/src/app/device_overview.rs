@@ -26,12 +26,14 @@ impl AppView {
                         .justify_between()
                         .items_center()
                         .gap_3()
+                        .child(Icon::new(IconName::Bell).size(px(18.)).text_color(fg))
                         .child(
                             div()
                                 .flex()
                                 .flex_col()
                                 .gap_1()
                                 .min_w_0()
+                                .flex_1()
                                 .child(
                                     div()
                                         .text_sm()
@@ -56,7 +58,7 @@ impl AppView {
     pub(super) fn render_device_overview(&self, key: &str, r: &DeviceReadout, cx: &mut Context<Self>) -> AnyElement {
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
-        let mut col = div().flex().flex_col().gap_3().flex_1().min_w_0().max_w(px(720.));
+        let mut col = div().flex().flex_col().gap_4().w_full().min_w_0();
         if let Some(banner) = self.render_status_banner(key, r, cx) {
             col = col.child(banner);
         }
@@ -77,14 +79,25 @@ impl AppView {
             let charging = if r.charging { " · charging" } else { "" };
             facts.push(("Battery", format!("{battery:.0}%{charging}")));
         }
+        if r.polling_rates.is_empty() {
+            if r.polling_read_only {
+                facts.push(("Polling rate", "Perfect Polling".to_string()));
+            } else if let Some(rate) = r.polling_hz {
+                facts.push(("Polling rate", format!("{rate:.0} Hz")));
+            }
+        }
         if let Some(mode) = &r.mode {
             facts.push(("Memory mode", mode.clone()));
         }
-        for version in &r.firmware {
-            facts.push(("Firmware", version.clone()));
+        if !r.firmware.is_empty() {
+            facts.push(("Firmware", r.firmware.join(" · ")));
         }
         if !facts.is_empty() {
-            let mut card = panel(cx).child(card_title("Device", cx));
+            let mut card = panel(cx).child(
+                h_flex().gap_2()
+                    .child(Icon::new(IconName::Cpu).size(px(16.)).text_color(muted))
+                    .child(card_title("Device information", cx)),
+            );
             for (i, (name, value)) in facts.into_iter().enumerate() {
                 if i > 0 {
                     card = card.child(super::device_page::divider(cx));
@@ -92,10 +105,11 @@ impl AppView {
                 card = card.child(
                     h_flex()
                         .justify_between()
+                        .items_start()
                         .gap_4()
                         .text_sm()
-                        .child(div().text_color(muted).child(name))
-                        .child(div().text_color(fg).child(value)),
+                        .child(div().min_w(px(98.)).text_color(muted).child(name))
+                        .child(div().min_w_0().flex_1().text_right().font_weight(FontWeight::MEDIUM).text_color(fg).child(value)),
                 );
             }
             col = col.child(card);
@@ -152,15 +166,15 @@ impl AppView {
                 }))
             };
             let stepper = h_flex()
-                .gap_3()
+                .gap_2()
                 .items_center()
                 .child(nudge("overview-dpi-down", "−", -step, cx))
                 .child(
                     div()
-                        .min_w(px(96.))
+                        .min_w(px(74.))
                         .text_center()
                         .text_2xl()
-                        .font_weight(FontWeight::BOLD)
+                        .font_weight(FontWeight::SEMIBOLD)
                         .text_color(fg)
                         .child(format!("{shown:.0}")),
                 )
@@ -242,7 +256,11 @@ impl AppView {
         if rows.is_empty() {
             return None;
         }
-        let mut card = panel(cx).child(card_title("Quick settings", cx));
+        let mut card = panel(cx).gap_3().child(
+            h_flex().gap_2()
+                .child(Icon::new(IconName::SlidersHorizontal).size(px(16.)).text_color(cx.theme().muted_foreground))
+                .child(card_title("Quick settings", cx)),
+        );
         for (i, row) in rows.into_iter().enumerate() {
             if i > 0 {
                 card = card.child(super::device_page::divider(cx));
@@ -254,14 +272,15 @@ impl AppView {
 }
 
 pub(super) fn card_title(title: &'static str, cx: &App) -> Div {
-    div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(cx.theme().foreground).child(title)
+    div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(cx.theme().foreground).child(title)
 }
 
 fn quick_row(label: &'static str, control: Div, cx: &App) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .child(div().text_xs().text_color(cx.theme().muted_foreground).child(label))
-        .child(control)
+    h_flex()
+        .flex_wrap()
+        .items_start()
+        .gap_3()
+        .py_1()
+        .child(div().w(px(118.)).pt_1().text_sm().font_weight(FontWeight::MEDIUM).text_color(cx.theme().foreground).child(label))
+        .child(control.flex_1().min_w(px(200.)).max_w_full())
 }

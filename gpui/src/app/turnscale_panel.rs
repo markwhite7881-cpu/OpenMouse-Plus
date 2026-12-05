@@ -16,6 +16,31 @@ const SOURCES: [(&str, &str); 3] = [
     ("valorant", "VALORANT"),
 ];
 
+fn match_label(label: impl Into<SharedString>, cx: &App) -> Div {
+    div().text_xs().font_weight(FontWeight::MEDIUM)
+        .text_color(cx.theme().muted_foreground).child(label.into())
+}
+
+fn match_metric(label: impl Into<SharedString>, value: String, unit: &'static str, cx: &App) -> Div {
+    div().flex_1().min_w(px(118.)).flex().flex_col().gap_1()
+        .px_3().py_2p5().rounded(px(8.))
+        .bg(Hsla { a: 0.05, ..cx.theme().foreground })
+        .child(match_label(label, cx))
+        .child(
+            h_flex().gap_1p5().items_baseline()
+                .child(div().text_size(px(22.)).font_weight(FontWeight::SEMIBOLD).child(value))
+                .child(div().text_xs().text_color(cx.theme().muted_foreground).child(unit)),
+        )
+}
+
+fn match_status(message: impl Into<SharedString>, cx: &App) -> Div {
+    h_flex().w_full().items_start().gap_2().p_3().rounded(px(8.))
+        .border_1().border_color(cx.theme().border)
+        .bg(Hsla { a: 0.035, ..cx.theme().foreground })
+        .child(Icon::new(IconName::MessageCircle).size(px(15.)).text_color(cx.theme().muted_foreground))
+        .child(div().flex_1().min_w_0().text_sm().child(message.into()))
+}
+
 struct Field {
     input: Entity<InputState>,
     _change: Subscription,
@@ -52,16 +77,11 @@ impl Field {
         div()
             .flex()
             .flex_col()
-            .gap_1()
+            .gap_1p5()
             .min_w(px(116.))
             .flex_1()
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(label.to_owned()),
-            )
-            .child(Input::new(&self.input).small())
+            .child(match_label(label.to_owned(), cx))
+            .child(Input::new(&self.input))
     }
 }
 
@@ -470,11 +490,17 @@ impl AppView {
     pub(super) fn render_turnscale(&self, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let note = |text: String| div().text_xs().text_color(muted).child(text);
-        let mut card = panel(cx).child(
-            div()
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child("Match sensitivity"),
+        let mut card = panel(cx).w_full().flex_none().gap_3().child(
+            div().relative().w_full().min_h(px(36.)).pl(px(48.)).flex().flex_col().justify_center()
+                .child(
+                    div().absolute().left_0().top_0().size(px(36.)).flex().items_center().justify_center()
+                        .rounded(px(9.)).bg(Hsla { a: 0.07, ..cx.theme().foreground })
+                        .child(Icon::new(IconName::Gauge).size(px(20.)).text_color(muted)),
+                )
+                .child(div().w_full().whitespace_nowrap().text_size(px(17.))
+                    .font_weight(FontWeight::SEMIBOLD).child("Match sensitivity"))
+                .child(div().w_full().text_xs().text_color(muted)
+                    .child("Match the distance your mouse travels for a full turn.")),
         );
         let Some(target) = self.editing_profile() else {
             return card.into_any_element();
@@ -488,7 +514,7 @@ impl AppView {
         let profile = self.profile_for(&target.0, &target.1);
         let (readout, bounds) = match eligibility(tile, profile.as_ref()) {
             Ok(device) => device,
-            Err(reason) => return card.child(note(reason.into())).into_any_element(),
+            Err(reason) => return card.child(match_status(reason, cx)).into_any_element(),
         };
         let automatic = cfg!(windows);
         if automatic {
@@ -510,9 +536,6 @@ impl AppView {
                 return card.into_any_element();
             }
             return card
-                .child(note(
-                    "Match the mouse travel for one horizontal 360° turn at hip fire.".into(),
-                ))
                 .child(
                     h_flex().child(
                         Button::new("turnscale-open")
@@ -550,7 +573,7 @@ impl AppView {
                 },
             ));
         }
-        card = card.child(note("Reference".into())).child(choices);
+        card = card.child(divider(cx)).child(match_label("Reference source", cx)).child(choices);
         if let Some(reference) = editor.source.and_then(|i| editor.references.get(i)) {
             card = card
                 .child(
@@ -572,16 +595,13 @@ impl AppView {
                 .turnscale_reference_cm
                 .filter(|cm| cm.is_finite() && *cm > 0.)
             {
-                card = card.child(note(format!("Last saved reference · {cm:.2} cm/360°")));
+                card = card.child(note(format!("Saved distance: {cm:.2} cm/360°")));
             }
         }
         if automatic && !editor.advanced {
             return card.into_any_element();
         }
-        let target_label = format!(
-            "{} · current hip-fire sensitivity",
-            self.game_name(&target.0)
-        );
+        let target_label = format!("{} hip-fire sensitivity", self.game_name(&target.0));
         card = card
             .child(divider(cx))
             .child(editor.target_sensitivity.render(&target_label, cx));
@@ -605,13 +625,9 @@ impl AppView {
             card = card
                 .child(divider(cx))
                 .child(
-                    div()
-                        .text_base()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(format!(
-                            "{:.0} DPI · {:.2} cm/360°",
-                            result.dpi, result.achieved
-                        )),
+                    h_flex().flex_wrap().gap_2()
+                        .child(match_metric("Matched setting", format!("{:.0}", result.dpi), "DPI", cx))
+                        .child(match_metric("Actual travel", format!("{:.2}", result.achieved), "cm/360°", cx)),
                 )
                 .child(note(format!(
                     "Reference {:.2} cm/360° · travel error {error:+.2}%",
@@ -630,7 +646,7 @@ impl AppView {
                     Button::new("turnscale-save")
                         .primary()
                         .compact()
-                        .label("Save & auto-apply on launch")
+                        .label("Save & apply on launch")
                         .disabled(preview.is_none() || !readout.values_verified)
                         .on_click(cx.listener(|this, _, _, cx| this.save_turnscale(cx))),
                 )

@@ -654,37 +654,21 @@ impl AppView {
     }
 
     pub(super) fn render_usb_map(&self, cx: &mut Context<Self>) -> AnyElement {
-        let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
 
         let header = h_flex()
             .w_full()
             .justify_between()
-            .items_end()
+            .items_center()
             .flex_wrap()
             .gap_3()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_2xl()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(fg)
-                            .child("USB Routing"),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(muted)
-                            .child("Plug mice directly into CPU-wired ports for the lowest latency and cleanest 4K/8KHz polling."),
-                    ),
-            )
+            .child(super::settings_page::page_heading(
+                "USB Routing", "Trace your devices to their host controllers and compare ports.", cx,
+            ))
             .child(
                 h_flex()
                     .items_center()
+                    .flex_wrap()
                     .gap_2()
                     .child(
                         segmented(cx).child(self.chip(
@@ -725,6 +709,7 @@ impl AppView {
                     .child(
                         Button::new("usb-rescan")
                             .compact()
+                            .primary()
                             .label(if self.usb_map.scanning { "Scanning…" } else { "Rescan" })
                             .disabled(self.usb_map.scanning)
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -733,7 +718,7 @@ impl AppView {
                     ),
             );
 
-        let mut body = div()
+        let body = div()
             .flex()
             .flex_col()
             .w_full()
@@ -742,36 +727,25 @@ impl AppView {
             .pb_8()
             .child(header);
 
-        let (Some(topo), Some(advice)) = (&self.usb_map.topology, &self.usb_map.advice) else {
-            body = body.child(
-                panel(cx).py_8().items_center().child(
-                    div()
-                        .text_sm()
-                        .text_color(muted)
-                        .child(if self.usb_map.scanning {
+        let body = if let (Some(topo), Some(advice)) = (&self.usb_map.topology, &self.usb_map.advice) {
+            body.child(self.render_visual_map_panel(topo, advice, cx))
+                .child(self.render_summary_panel(topo, advice, cx))
+                .child(self.render_reasoning_section(&advice.reasoning, cx))
+        } else {
+            body.child(
+                panel(cx)
+                    .py_8()
+                    .items_center()
+                    .child(Icon::new(IconName::Cpu).size(px(24.)).text_color(muted))
+                    .child(
+                        div().text_sm().text_color(muted).child(if self.usb_map.scanning {
                             "Mapping USB controllers and PCIe routing…"
                         } else {
                             "Click Rescan to map your USB ports."
                         }),
-                ),
-            );
-            return div()
-                .id("usb-map-scroll")
-                .size_full()
-                .overflow_y_scrollbar()
-                .p(px(PAGE_PAD))
-                .child(body)
-                .into_any_element();
+                    ),
+            )
         };
-
-        // 1. Hero: Animated Interactive Routing Map
-        body = body.child(self.render_visual_map_panel(topo, advice, cx));
-
-        // 2. Unified Summary: Mouse Health + Swap Plan + Power Saving check
-        body = body.child(self.render_summary_panel(topo, advice, cx));
-
-        // 3. Compact Quick Guide
-        body = body.child(self.render_reasoning_section(&advice.reasoning, cx));
 
         div()
             .id("usb-map-scroll")
@@ -792,7 +766,7 @@ impl AppView {
         let muted = cx.theme().muted_foreground;
         let accent = cx.theme().primary;
         let border = cx.theme().border;
-        let card_bg = cx.theme().sidebar;
+        let card_bg = cx.theme().group_box;
         let green = hsla(142.0 / 360.0, 0.72, 0.45, 1.0);
         let blue = hsla(212.0 / 360.0, 0.82, 0.58, 1.0);
         let red = hsla(0.0, 0.80, 0.56, 1.0);
@@ -1348,10 +1322,10 @@ impl AppView {
             .gap_2()
             .child(
                 div()
-                    .text_sm()
+                    .text_base()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(fg)
-                    .child("Live Port Map"),
+                    .child("Live port map"),
             )
             .child(
                 h_flex()
@@ -1367,6 +1341,10 @@ impl AppView {
             .relative()
             .w_full()
             .h(px(map_h))
+            .rounded_lg()
+            .border_1()
+            .border_color(border)
+            .bg(cx.theme().background)
             .child(wire_layer)
             .children(uplink_badges)
             .child(cpu_node)
@@ -1416,7 +1394,7 @@ impl AppView {
                                     .compact()
                                     .label("Open device")
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.page = Page::Overview;
+                                        this.set_page(Page::Overview, cx);
                                         this.open_device(&key, cx);
                                         cx.notify();
                                     }))
@@ -1437,7 +1415,7 @@ impl AppView {
                 div()
                     .text_xs()
                     .text_color(muted)
-                    .child("Click any node to inspect its details · Pulse speed reflects polling rate · Plug or move a mouse to watch ports update live."),
+                    .child("Select a node to inspect it. Pulses show polling rate. The map updates as you connect or move a device."),
             );
         }
 
@@ -1460,10 +1438,10 @@ impl AppView {
 
         let mut card = panel(cx).child(
             div()
-                .text_sm()
+                .text_base()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(fg)
-                .child("Mouse Health & Recommendations"),
+                .child("Mouse health & recommendations"),
         );
 
         if advice.mice.is_empty() {
@@ -1677,10 +1655,10 @@ impl AppView {
         panel(cx)
             .child(
                 div()
-                    .text_sm()
+                    .text_base()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(fg)
-                    .child("Quick Guide"),
+                    .child("Port guide"),
             )
             .child(grid)
     }
