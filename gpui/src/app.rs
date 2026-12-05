@@ -22,6 +22,9 @@ mod appearance;
 mod ascii;
 mod battery;
 mod chrome;
+mod sidebar_motion;
+mod motion_rows;
+mod route_motion;
 mod controls;
 mod crash;
 mod curve_panel;
@@ -49,6 +52,7 @@ mod stage_panel;
 mod status_icons;
 mod text_controls;
 mod theme_studio;
+mod transient;
 mod travel_panel;
 mod turnscale_panel;
 mod updates;
@@ -129,13 +133,6 @@ enum UdevFix {
     },
 }
 
-/// A short-lived message at the bottom of the window.
-struct Toast {
-    id: u64,
-    text: String,
-    error: bool,
-}
-
 const PAGE_PAD: f32 = 24.0;
 const SIDEBAR_W: f32 = 220.0;
 const SIDEBAR_COLLAPSED_W: f32 = 60.0;
@@ -145,6 +142,8 @@ const SIDEBAR_COLLAPSED_W: f32 = 60.0;
 pub struct AppView {
     page: Page,
     sidebar_collapsed: bool,
+    /// The displayed fraction shared by the backdrop, title bar, sidebar and page layout.
+    sidebar_openness: f32,
     removal_dust: custom_games::RemovalDust,
     motion: motion::ShellMotion,
     settings: Settings,
@@ -166,8 +165,7 @@ pub struct AppView {
     profile_device: Option<String>,
     turnscale: Option<turnscale_panel::MatchEditor>,
     turnscale_page: Option<turnscale_panel::MatchPage>,
-    toast: Option<Toast>,
-    toast_seq: u64,
+    toasts: transient::Toasts,
     /// A risky change waiting for the user's answer.
     confirm: Option<Confirm>,
     /// The name box on a custom game's profile page.
@@ -309,6 +307,7 @@ impl AppView {
         let mut view = Self {
             page: Page::Overview,
             sidebar_collapsed: false,
+            sidebar_openness: 1.,
             removal_dust: Default::default(),
             motion: motion::ShellMotion::default(),
             settings,
@@ -325,8 +324,7 @@ impl AppView {
             profile_device: None,
             turnscale: None,
             turnscale_page: None,
-            toast: None,
-            toast_seq: 0,
+            toasts: transient::Toasts::default(),
             confirm: None,
             name_editor: None,
             device_name_editor: None,
@@ -435,6 +433,7 @@ impl AppView {
         // Theme Studio's inputs belong to the old window, and the new window
         // paints the saved theme, so drop the editor and any unsaved preview.
         self.theme_studio = None;
+        self.motion.departing_studio = None;
         self.marketplace_preview = None;
 
         // Text input state owns a focus handle from its original window. Rebuild
@@ -521,6 +520,7 @@ impl Default for AppView {
             stage_sent: 0,
             slider_seq: 0,
             sidebar_collapsed: false,
+            sidebar_openness: 1.,
             removal_dust: Default::default(),
             motion: motion::ShellMotion::default(),
             settings: Settings::default(),
@@ -537,8 +537,7 @@ impl Default for AppView {
             profile_device: None,
             turnscale: None,
             turnscale_page: None,
-            toast: None,
-            toast_seq: 0,
+            toasts: transient::Toasts::default(),
             confirm: None,
             name_editor: None,
             device_name_editor: None,
@@ -729,23 +728,6 @@ impl AppView {
         self.settings.launch_on_startup = crate::autostart::is_enabled();
     }
 
-    fn show_toast(&mut self, text: impl Into<String>, error: bool, cx: &mut Context<Self>) {
-        self.toast_seq += 1;
-        let id = self.toast_seq;
-        self.toast = Some(Toast { id, text: text.into(), error });
-        cx.notify();
-        cx.spawn(async move |view, cx| {
-            cx.background_executor().timer(std::time::Duration::from_secs(4)).await;
-            let _ = view.update(cx, |v: &mut Self, cx| {
-                if v.toast.as_ref().is_some_and(|t| t.id == id) {
-                    v.toast = None;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
     /// A message about a game: on the screen overlay (the game has focus, so
     /// the main window is not where the player is looking) or, for something
     /// they did in this window, as an in-app toast.
@@ -774,10 +756,10 @@ impl AppView {
     /// Switch page programmatically; mirrors sidebar `on_click`.
     pub fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
         let leaving_marketplace = self.page == Page::Plugins && page != Page::Plugins;
-        self.motion.select(self.page, page, self.sidebar_collapsed);
+        self.motion.select(self.page, page, self.sidebar_openness);
         self.page = page;
         if leaving_marketplace {
-            self.theme_studio = None;
+            self.dismiss_theme_studio();
             if self.marketplace_preview.take().is_some() {
                 self.repaint_theme(None, cx);
             }
@@ -918,7 +900,8 @@ impl AppView {
         )
     }
 
-    fn render_page(&self, page: Page, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_page(&self, route: &motion::Route, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let page = route.page;
         if page == Page::Settings {
             return self.render_settings(window, cx);
         }
@@ -929,18 +912,23 @@ impl AppView {
             return self.render_about(cx);
         }
         if page == Page::Plugins {
-            return self.render_plugins(cx);
+            return self.render_plugins(route, cx);
         }
         if page == Page::Games {
-            if let Some(id) = self.profile_editor.clone() {
+            if let motion::Detail::Profile(id) = &route.detail {
                 let size = window.viewport_size();
-                return self.render_profile_editor(&id, size.width.into(), size.height.into(), cx);
+                return self.render_profile_editor(id, size.width.into(), size.height.into(), route.tab(), cx);
             }
             return self.render_games(window.viewport_size().width.into(), cx);
         }
         if page == Page::Overview {
             let size = window.viewport_size();
-            return self.render_overview(size.width.into(), size.height.into(), cx);
+            if let motion::Detail::Device(key) = &route.detail {
+                if let Some(tile) = self.devices.tiles.iter().find(|t| t.key == *key) {
+                    return self.render_device_page(tile, size.width.into(), size.height.into(), route.tab(), cx);
+                }
+            }
+            return self.render_overview(size.width.into(), cx);
         }
         if page == Page::UsbMap {
             return self.render_usb_map(cx);
@@ -951,6 +939,13 @@ impl AppView {
 
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sidebar_openness = gpui_kit::base::spring(
+            "sidebar-width",
+            if self.sidebar_collapsed { 0_f32 } else { 1. },
+            gpui_kit::base::Spring::new(Duration::from_millis(330)).with_epsilon(0.0005),
+            window,
+            cx,
+        ).clamp(0., 1.);
         self.ensure_turnscale_page(cx);
         if self.page == Page::Games && self.profile_editor.is_some() {
             if let Some(target) = self.profile_target() {
@@ -993,19 +988,20 @@ impl Render for AppView {
             Decorations::Server => Edges::default(),
         };
         let route = motion::Route::of(self);
-        let transition = self.motion.frame(route, window, cx.reduce_motion());
-        // The departing subtree lives behind an occluding layer for just the fade.
-        // It cannot receive a pointer event meant for the new page.
-        let departing = transition.outgoing.map(|(page, offset, alpha)| {
-            let body = self.motion.at_rest(|| self.render_page(page, window, cx));
-            div().id("departing-page").absolute().inset_0().top(px(offset)).opacity(alpha).child(body)
+        let transition = self.motion.frame(route.clone(), window, cx.reduce_motion());
+        // Paint the departing visual last. Prepaint it first so the live page's
+        // occluding hitbox and controls receive the mouse throughout the fade.
+        let departing = transition.outgoing.map(|(old, pose)| {
+            let body = self.motion.at_rest(|| self.render_page(&old, window, cx));
+            div().id("departing-page").absolute().size_full().left(px(pose.x)).top(px(pose.y))
+                .opacity(pose.opacity).child(body)
         });
-        let toast = self.render_toast(cx);
+        let toast = self.render_toast(window, cx);
         let ascii = (self.settings.theme == ThemeChoice::Dynamic || self.settings.custom_theme.is_some())
             .then(|| self.render_ascii_background(window, cx));
         let removal_dust = self.removal_dust.overlay(self.page == Page::Games && self.profile_editor.is_none(), window, cx);
         let crash_notice = self.render_crash_notice(cx);
-        let confirm = self.render_confirm(cx);
+        let confirm = self.render_confirm(window, cx);
         let app_picker = self.render_app_picker(window, cx);
         // The sidebar's tint and divider run the window's full height, behind
         // the title bar too; the sidebar itself is transparent over it.
@@ -1014,7 +1010,7 @@ impl Render for AppView {
             .top(px(0.))
             .left(px(0.))
             .h_full()
-            .w(px(if self.sidebar_collapsed { SIDEBAR_COLLAPSED_W } else { SIDEBAR_W }))
+            .w(px(self.sidebar_width()))
             .border_r_1()
             .border_color(Hsla { a: 0.7, ..cx.theme().border })
             .bg(Hsla { a: cx.theme().background.a, ..cx.theme().sidebar });
@@ -1029,7 +1025,7 @@ impl Render for AppView {
                         .pt(title_gap.top)
                         .pl(title_gap.left)
                         .pr(title_gap.right)
-                        .child(TitleBar::new().bg(clear).border_b_0().child(self.render_titlebar(cx))),
+                        .child(TitleBar::new().bg(clear).border_b_0().child(self.render_titlebar(window, cx))),
                 )
                 .child(
                     div()
@@ -1053,10 +1049,10 @@ impl Render for AppView {
                                         .min_w_0()
                                         .min_h_0()
                                         .relative().overflow_hidden()
-                                        .children(departing)
+                                        .when(departing.is_some(), |layers| layers.with_dynamic_prepaint_order(|_, _| [1, 0].into_iter().collect()))
                                         .child(div().occlude().size_full()
-                                            .child(div().relative().size_full().top(px(transition.offset)).opacity(transition.opacity)
-                                                .child(self.render_page(self.page, window, cx)))),
+                                            .child(self.render_page(&route, window, cx)))
+                                        .children(departing),
                                 ),
                         ),
                 ),

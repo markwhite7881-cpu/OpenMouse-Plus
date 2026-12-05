@@ -934,63 +934,63 @@ impl AppView {
 
     /// The Buttons, Lighting and Advanced tabs. Controls come from the shared
     /// JS (`js/controls.ts`), so any brand's extras appear without Rust knowing them.
-    pub(super) fn render_extra_tab(&self, r: &DeviceReadout, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_extra_tab(&self, r: &DeviceReadout, tab: DeviceTab, cx: &mut Context<Self>) -> AnyElement {
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
         let border = Hsla { a: 0.55, ..cx.theme().border };
         let surface = Hsla { a: 0.82, ..cx.theme().sidebar };
         let busy = self.devices.writing.is_some();
-        if self.devices.tab == DeviceTab::Profiles {
-            return self.render_onboard_profiles(r, cx);
+        if tab == DeviceTab::Profiles {
+            return self.motion.row(self.render_onboard_profiles(r, cx));
         }
-        if self.devices.tab == DeviceTab::Receiver && !r.tabs.receiver.is_empty() {
-            return self.render_receiver(&r.tabs.receiver, cx);
+        if tab == DeviceTab::Receiver && !r.tabs.receiver.is_empty() {
+            return self.motion.row(self.render_receiver(&r.tabs.receiver, cx));
         }
         let mut col = div().flex().flex_col().gap_3().flex_1().min_w_0().max_w(px(720.));
-        let placeholder = |text: &str| div().text_sm().text_color(muted).child(text.to_string()).into_any_element();
+        let placeholder = |text: &str| self.motion.row(div().text_sm().text_color(muted).child(text.to_string()));
 
-        let sections: Option<&Vec<crate::hid::Section>> = match self.devices.tab {
+        let sections: Option<&Vec<crate::hid::Section>> = match tab {
             DeviceTab::Buttons => Some(&r.tabs.buttons),
             DeviceTab::Advanced => Some(&r.tabs.advanced),
             DeviceTab::Lighting if !r.tabs.keyboard_lighting.is_empty() => Some(&r.tabs.keyboard_lighting),
             _ => None,
         };
         // The magnetic buttons lead the Buttons tab.
-        let magnetic = r.tabs.magnetic.as_ref().filter(|_| self.devices.tab == DeviceTab::Buttons);
+        let magnetic = r.tabs.magnetic.as_ref().filter(|_| tab == DeviceTab::Buttons);
         if let Some(magnetic) = magnetic {
-            col = col.child(self.render_magnetic(magnetic, cx));
+            col = col.child(self.motion.row(self.render_magnetic(magnetic, cx)));
         }
-        let hits = r.tabs.hits_travel.as_ref().filter(|_| self.devices.tab == DeviceTab::Advanced && self.editing_profile().is_none());
+        let hits = r.tabs.hits_travel.as_ref().filter(|_| tab == DeviceTab::Advanced && self.editing_profile().is_none());
         if let Some(hits) = hits {
             let travel = super::travel_panel::Travel::from_hits(hits);
-            col = col.child(
+            col = col.child(self.motion.row(
                 super::widgets::panel(cx)
                     .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Live press depth"))
-                    .child(self.render_travel(&travel, cx)),
+                    .child(self.render_travel(&travel, cx))),
             );
         }
         // The stored profile's remapper, where the driver offers no other.
-        let stored_buttons = self.devices.tab == DeviceTab::Buttons
+        let stored_buttons = tab == DeviceTab::Buttons
             && r.onboard_profiles
             && !r.tabs.buttons.iter().flat_map(|s| &s.controls).any(|c| {
                 ["logi.button.", "gen.button/"].iter().any(|prefix| c.id.starts_with(prefix))
             });
         if stored_buttons {
-            col = col.child(self.render_logitech_buttons(r, cx));
+            col = col.child(self.motion.row(self.render_logitech_buttons(r, cx)));
         }
         // An MX-style remap (0x1B04) that took the left click (0x50) away.
         // Outside the Games editor only: there `r` carries the profile's saved
         // values, and the rescue shortcut changes the mouse, not the profile.
-        let mx_left_moved = self.devices.tab == DeviceTab::Buttons
+        let mx_left_moved = tab == DeviceTab::Buttons
             && self.editing_profile().is_none()
             && r.tabs.controls().any(|c| c.id == "logi.remap.80" && c.current != serde_json::json!(80));
         if let Some(note) = left_click_note(mx_left_moved) {
-            col = col.child(div().text_xs().text_color(cx.theme().primary).child(note));
+            col = col.child(self.motion.row(div().text_xs().text_color(cx.theme().primary).child(note)));
         }
         if let Some(sections) = sections {
-            let macros = r.tabs.macros.as_ref().filter(|_| self.devices.tab == DeviceTab::Buttons);
+            let macros = r.tabs.macros.as_ref().filter(|_| tab == DeviceTab::Buttons);
             if sections.is_empty() && !stored_buttons && magnetic.is_none() && macros.is_none() {
-                return placeholder(if self.devices.tab == DeviceTab::Buttons {
+                return placeholder(if tab == DeviceTab::Buttons {
                     "No reconfigurable buttons are exposed by this device's driver."
                 } else {
                     "No brand-specific settings are exposed by this device's driver."
@@ -1002,13 +1002,13 @@ impl AppView {
                 // A left and a right section with the same job go side by side.
                 if let Some((right, after)) = after.split_first() {
                     if section.title == "Left button" && right.title == "Right button" {
-                        col = col.child(self.render_section_pair(section, right, cx));
+                        col = col.child(self.motion.row(self.render_section_pair(section, right, cx)));
                         rest = after;
                         continue;
                     }
                 }
                 if super::curve_panel::is_curve(section) {
-                    col = col.child(self.render_curve(section, cx));
+                    col = col.child(self.motion.row(self.render_curve(section, cx)));
                     continue;
                 }
                 let mut card = panel(cx)
@@ -1019,10 +1019,10 @@ impl AppView {
                     }
                     card = card.child(self.render_control(control, cx));
                 }
-                col = col.child(card);
+                col = col.child(self.motion.row(card));
             }
             if let Some(macros) = macros {
-                col = col.child(self.render_macros(macros, cx));
+                col = col.child(self.motion.row(self.render_macros(macros, cx)));
             }
         } else if let Some(spec) = r.tabs.lighting.clone() {
             let e = &self.devices.staged.light;
@@ -1041,9 +1041,9 @@ impl AppView {
                     .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(title.to_string()))
             };
             if spec.write_only {
-                col = col.child(div().text_xs().text_color(muted).child(
+                col = col.child(self.motion.row(div().text_xs().text_color(muted).child(
                     "Lighting is write-only on this device. The current effect is cached from the last change and may not reflect the hardware state.",
-                ));
+                )));
             }
             let mut effects = segmented(cx);
             for m in spec.modes.iter() {
@@ -1057,7 +1057,7 @@ impl AppView {
                     move |this, cx| this.edit_lighting(|l| l.mode = Some(picked.clone()), &spec2, cx),
                 ));
             }
-            col = col.child(card("Effect").child(effects));
+            col = col.child(self.motion.row(card("Effect").child(effects)));
 
             let swatches = |cx: &mut Context<Self>, which: u8, current: Option<String>| {
                 let mut row = segmented(cx);
@@ -1088,11 +1088,11 @@ impl AppView {
             };
             if in_mode(&spec.color_modes) {
                 let current = e.color.clone().or_else(|| spec.color.clone());
-                col = col.child(card("Color").child(swatches(cx, 1, current)));
+                col = col.child(self.motion.row(card("Color").child(swatches(cx, 1, current))));
             }
             if in_mode(&spec.dual_color_modes) {
                 let current = e.color2.clone().or_else(|| spec.color2.clone());
-                col = col.child(card("Second color").child(swatches(cx, 2, current)));
+                col = col.child(self.motion.row(card("Second color").child(swatches(cx, 2, current))));
             }
             if in_mode(&spec.reactive_modes) && !spec.speeds.is_empty() {
                 let current = e.speed.or(spec.speed);
@@ -1107,17 +1107,17 @@ impl AppView {
                         move |this, cx| this.edit_lighting(|l| l.speed = Some(sp), &spec2, cx),
                     ));
                 }
-                col = col.child(card("Speed").child(row));
+                col = col.child(self.motion.row(card("Speed").child(row)));
             }
         } else {
             return placeholder("No lighting data available for this device.");
         }
 
         if busy && self.settings.instant_apply {
-            col = col.child(div().text_sm().text_color(muted).child(self.progress_label("Applying…")));
+            col = col.child(self.motion.row(div().text_sm().text_color(muted).child(self.progress_label("Applying…"))));
         }
         if let Some(error) = &self.devices.write_error {
-            col = col.child(div().text_sm().text_color(cx.theme().danger).child(format!("Could not apply: {error}")));
+            col = col.child(self.motion.row(div().text_sm().text_color(cx.theme().danger).child(format!("Could not apply: {error}"))));
         }
         col.into_any_element()
     }

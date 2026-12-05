@@ -85,7 +85,7 @@ impl AppView {
     pub(super) fn render_games(&self, view_width: f32, cx: &mut Context<Self>) -> AnyElement {
         let (installed, catalog): (Vec<_>, Vec<_>) =
             self.games.iter().partition(|game| game.installed || game.running);
-        let sidebar = if self.sidebar_collapsed { SIDEBAR_COLLAPSED_W } else { SIDEBAR_W };
+        let sidebar = self.sidebar_width();
         let width = (view_width - sidebar - 2. * PAGE_INSET - 12.).clamp(1., LIBRARY_WIDTH);
         let columns = ((width + POSTER_GAP) / (148. + POSTER_GAP)).floor().clamp(1., 6.) as u16;
         let poster_width = ((width - (columns - 1) as f32 * POSTER_GAP) / columns as f32)
@@ -115,35 +115,35 @@ impl AppView {
             );
         let mut local = div()
             .flex().flex_col().gap_3()
-            .child(section_intro("On this computer", installed.len().to_string(), cx));
+            .child(self.motion.row(section_intro("On this computer", installed.len().to_string(), cx)));
         if installed.is_empty() {
-            local = local.child(
+            local = local.child(self.motion.row(
                 h_flex()
                     .gap_3().p_4().rounded_xl().border_1().border_color(cx.theme().border)
                     .bg(cx.theme().sidebar)
                     .child(Icon::new(IconName::Gamepad2).size(px(23.)).text_color(muted))
                     .child(div().text_sm().text_color(muted).child(
                         "No games detected. Add a running app or choose its executable to create a profile.",
-                    )),
+                    ))),
             );
         } else {
             local = local.child(
                 h_flex().flex_wrap().gap(px(POSTER_GAP))
-                    .children(installed.iter().map(|game| self.game_poster(game, poster_width, cx))),
+                    .children(installed.iter().map(|game| self.motion.row(self.game_poster(game, poster_width, cx)))),
             );
         }
         let mut content = div()
             .w_full().max_w(px(LIBRARY_WIDTH)).mx_auto().flex().flex_col().gap_6()
             .text_color(cx.theme().foreground)
-            .child(header)
+            .child(self.motion.row(header))
             .child(local);
         if !catalog.is_empty() {
             content = content.child(
                 div().flex().flex_col().gap_3()
-                    .child(section_intro("Game catalog", "Set up a profile before installation", cx))
+                    .child(self.motion.row(section_intro("Game catalog", "Set up a profile before installation", cx)))
                     .child(
                         div().grid().grid_cols(catalog_columns).gap_2().w_full()
-                            .children(catalog.iter().map(|game| self.catalog_entry(game, cx))),
+                            .children(catalog.iter().map(|game| self.motion.row(self.catalog_entry(game, cx)))),
                     ),
             );
         }

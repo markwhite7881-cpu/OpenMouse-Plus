@@ -24,14 +24,12 @@ pub(super) fn settings_card(cx: &App) -> Div {
 }
 
 /// A section heading and its grouped preference rows.
-fn settings_section(title: &'static str, card: Div, cx: &App) -> Div {
+fn settings_section(title: AnyElement, card: Div) -> Div {
     div()
         .flex()
         .flex_col()
         .gap_2()
-        .child(
-            div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(cx.theme().foreground).child(title),
-        )
+        .child(title)
         .child(card)
 }
 
@@ -69,6 +67,14 @@ pub(super) fn settings_divider(cx: &App) -> Div {
 }
 
 impl AppView {
+    fn motion_card(&self, cx: &App) -> Div {
+        if self.motion.visible_rows().is_none() { return settings_card(cx); }
+        let surface = div().absolute().inset_0().rounded(px(12.)).border_1()
+            .border_color(cx.theme().border).bg(cx.theme().group_box);
+        div().relative().flex().flex_col().px_4().py_3().gap_2().border_1()
+            .border_color(transparent_black()).child(self.motion.decoration(surface))
+    }
+
     /// A [`settings_row`] with a [`Switch`]. `switch_id` selects which setting
     /// it drives.
     pub(super) fn render_switch_row(
@@ -260,11 +266,11 @@ impl AppView {
             }
             None => "Install community CSS themes or drop your own .css files in the themes folder.".to_string(),
         };
-        settings_card(cx)
-            .child(settings_row(IconName::SunMoon, "Theme", "Use the system appearance or choose a preset.", cx))
-            .child(themes)
-            .child(settings_divider(cx))
-            .child(
+        self.motion_card(cx)
+            .child(self.motion.row(settings_row(IconName::SunMoon, "Theme", "Use the system appearance or choose a preset.", cx)))
+            .child(self.motion.row(themes))
+            .child(self.motion.decoration(settings_divider(cx)))
+            .child(self.motion.row(
                 settings_row(IconName::Palette, "Custom CSS themes", custom_subtitle, cx)
                     .child(
                         Button::new("open-theme-marketplace")
@@ -276,31 +282,31 @@ impl AppView {
                                 this.set_page(Page::Plugins, cx);
                                 this.refresh_marketplace(cx);
                             })),
-                    ),
+                    )),
             )
-            .child(settings_divider(cx))
-            .child(
+            .child(self.motion.decoration(settings_divider(cx)))
+            .child(self.motion.row(
                 settings_row(
                     IconName::Pipette,
                     "Accent color",
                     "Override the theme's accent, or reset to use the theme's own.",
                     cx,
                 )
-                .children(reset),
+                .children(reset)),
             )
-            .child(div().pl(px(ROW_INDENT)).child(accents))
-            .child(settings_divider(cx))
-            .child(self.render_effect_slider(
+            .child(self.motion.row(div().pl(px(ROW_INDENT)).child(accents)))
+            .child(self.motion.decoration(settings_divider(cx)))
+            .child(self.motion.row(self.render_effect_slider(
                 IconName::Droplets,
                 "Background opacity",
                 "Lower the tint to reveal more of the desktop behind the window.",
                 &self.opacity_slider,
                 format!("{:.0}%", self.settings.window_opacity),
                 cx,
-            ))
+            )))
             // Nothing shows through an opaque window, so there is nothing to blur.
             .when(self.settings.window_opacity < 100.0, |card| {
-                card.child(settings_divider(cx)).child(
+                card.child(self.motion.decoration(settings_divider(cx))).child(self.motion.row(
                     settings_row(
                         IconName::Blend,
                         "Background blur",
@@ -311,40 +317,40 @@ impl AppView {
                         },
                         cx,
                     )
-                    .child(blur),
+                    .child(blur)),
                 )
             })
             .when(show_vibrancy, |card| {
-                card.child(settings_divider(cx)).child(self.render_effect_slider(
+                card.child(self.motion.decoration(settings_divider(cx))).child(self.motion.row(self.render_effect_slider(
                     IconName::Sparkles,
                     "Vibrancy",
                     "Adjust the intensity of your wallpaper-derived colors.",
                     &self.vibrancy_slider,
                     format!("{:.0}%", self.settings.dynamic_vibrancy),
                     cx,
-                ))
+                )))
             })
     }
 
     fn render_general_card(&self, cx: &mut Context<Self>) -> Div {
-        settings_card(cx)
-            .child(self.render_switch_row(
+        self.motion_card(cx)
+            .child(self.motion.row(self.render_switch_row(
                 "startup-switch",
                 IconName::Power,
                 "Launch on startup",
                 "Open OpenMouse automatically when you log in.",
                 self.settings.launch_on_startup,
                 cx,
-            ))
-            .child(settings_divider(cx))
-            .child(self.render_switch_row(
+            )))
+            .child(self.motion.decoration(settings_divider(cx)))
+            .child(self.motion.row(self.render_switch_row(
                 "auto-updates-switch",
                 IconName::Sparkles,
                 "Automatic update checks",
                 "Check for newer releases at startup and every 6 hours.",
                 self.settings.auto_check_updates,
                 cx,
-            ))
+            )))
     }
 
     fn render_devices_card(&self, cx: &mut Context<Self>) -> Div {
@@ -356,36 +362,36 @@ impl AppView {
             self.settings.save_sound,
             cx,
         );
-        settings_card(cx).child(self.render_switch_row(
+        self.motion_card(cx).child(self.motion.row(self.render_switch_row(
             "instant-apply-switch",
             IconName::Zap,
             "Apply changes instantly",
             "On: every change is written to the mouse as you make it. Off: changes are held until you press Apply Changes in the bar at the bottom.",
             self.settings.instant_apply,
             cx,
-        ))
-        .child(settings_divider(cx))
-        .child(sound)
+        )))
+        .child(self.motion.decoration(settings_divider(cx)))
+        .child(self.motion.row(sound))
     }
 
     fn render_notifications_card(&self, cx: &mut Context<Self>) -> Div {
-        let mut card = settings_card(cx).child(self.render_switch_row(
+        let mut card = self.motion_card(cx).child(self.motion.row(self.render_switch_row(
             "tray-battery-switch",
             IconName::BatteryMedium,
             "Show battery in system tray",
             "Display the active wireless mouse's battery level in the tray icon and menu.",
             self.settings.tray_battery_enabled,
             cx,
-        ));
+        )));
         if cfg!(windows) {
-            card = card.child(settings_divider(cx)).child(self.render_switch_row(
+            card = card.child(self.motion.decoration(settings_divider(cx))).child(self.motion.row(self.render_switch_row(
                 "tray-pin-switch",
                 IconName::Pin,
                 "Keep the icon on the taskbar",
                 "Show the tray icon next to the clock instead of behind the ^ arrow.",
                 self.settings.tray_pinned,
                 cx,
-            ));
+            )));
         }
         if self.settings.tray_battery_enabled {
             let selected = crate::tray::TrayBatteryTheme::ALL
@@ -420,24 +426,24 @@ impl AppView {
                     }
                 }));
             card = card
-                .child(settings_divider(cx))
-                .child(settings_row(
+                .child(self.motion.decoration(settings_divider(cx)))
+                .child(self.motion.row(settings_row(
                     IconName::Palette,
                     "Tray icon theme",
                     "How the battery icon is drawn in the taskbar.",
                     cx,
-                ))
-                .child(themes);
+                )))
+                .child(self.motion.row(themes));
         }
 
-        card = card.child(settings_divider(cx)).child(self.render_switch_row(
+        card = card.child(self.motion.decoration(settings_divider(cx))).child(self.motion.row(self.render_switch_row(
             "low-battery-switch",
             IconName::BatteryLow,
             "Low battery alerts",
             "Show an on-screen warning when a wireless mouse drops to or below your threshold.",
             self.settings.low_battery_alert,
             cx,
-        ));
+        )));
 
         if self.settings.low_battery_alert {
             let threshold = self.settings.low_battery_threshold;
@@ -467,27 +473,27 @@ impl AppView {
                     this.notify_low_battery(&name, threshold, cx);
                 }));
             card = card
-                .child(settings_divider(cx))
-                .child(
+                .child(self.motion.decoration(settings_divider(cx)))
+                .child(self.motion.row(
                     settings_row(
                         IconName::Bell,
                         "Alert threshold",
                         "Notifies once at or below this level, then resets after charging.",
                         cx,
                     )
-                    .child(test),
+                    .child(test)),
                 )
-                .child(div().pl(px(ROW_INDENT)).child(chips));
+                .child(self.motion.row(div().pl(px(ROW_INDENT)).child(chips)));
         }
 
-        card = card.child(settings_divider(cx)).child(self.render_switch_row(
+        card = card.child(self.motion.decoration(settings_divider(cx))).child(self.motion.row(self.render_switch_row(
             "overlay-switch",
             IconName::Bell,
             "Game notifications",
             "Show a message on screen when a game with a profile launches or closes. Appears over the game without taking focus.",
             self.settings.overlay_enabled,
             cx,
-        ));
+        )));
 
         if self.settings.overlay_enabled || self.settings.low_battery_alert {
             let mut corners = segmented(cx);
@@ -515,23 +521,23 @@ impl AppView {
                 ));
             }
             card = card
-                .child(settings_divider(cx))
-                .child(self.render_switch_row(
+                .child(self.motion.decoration(settings_divider(cx)))
+                .child(self.motion.row(self.render_switch_row(
                     "overlay-sound",
                     IconName::Volume2,
                     "Play a sound",
                     "A short, quiet chime with each on-screen notification.",
                     self.settings.overlay_sound,
                     cx,
-                ))
-                .child(settings_divider(cx))
-                .child(settings_row(
+                )))
+                .child(self.motion.decoration(settings_divider(cx)))
+                .child(self.motion.row(settings_row(
                     IconName::PictureInPicture2,
                     "Notification position",
                     "Which corner of the screen notifications appear in.",
                     cx,
-                ))
-                .child(div().pl(px(ROW_INDENT)).child(corners));
+                )))
+                .child(self.motion.row(div().pl(px(ROW_INDENT)).child(corners)));
         }
 
         card
@@ -545,14 +551,14 @@ impl AppView {
                 None => this.show_toast("Couldn't open the logs folder.", true, cx),
             },
         ));
-        settings_card(cx).child(
+        self.motion_card(cx).child(self.motion.row(
             settings_row(
                 IconName::FolderOpen,
                 "Logs and crash reports",
                 "Saved only on this computer. Nothing is sent.",
                 cx,
             )
-            .child(open),
+            .child(open)),
         )
     }
 
@@ -575,9 +581,10 @@ impl AppView {
                     .flex()
                     .flex_col()
                     .gap_6()
-                    .child(page_heading("Settings", "Appearance, device behavior and notifications.", cx))
-                    .children(sections.into_iter().enumerate().map(|(order, (title, card))| {
-                        self.motion.reveal(settings_section(title, card, cx), order)
+                    .child(self.motion.row(page_heading("Settings", "Appearance, device behavior and notifications.", cx)))
+                    .children(sections.into_iter().map(|(title, card)| {
+                        let heading = div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(cx.theme().foreground).child(title);
+                        settings_section(self.motion.row(heading), card)
                     })),
             )
             .into_any_element()

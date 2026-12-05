@@ -244,8 +244,17 @@ impl AppView {
         cx.notify();
     }
 
+    /// The departing view can still paint the old editor's controls during its
+    /// fade. Disconnect input subscriptions immediately on leaving the editor.
+    pub(super) fn dismiss_theme_studio(&mut self) {
+        if let Some(mut editor) = self.theme_studio.take() {
+            editor._subs.clear();
+            self.motion.departing_studio = Some(editor);
+        }
+    }
+
     pub(super) fn close_theme_studio(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.theme_studio = None;
+        self.dismiss_theme_studio();
         if self.marketplace_preview.is_some() {
             self.set_preview_theme(None, window, cx);
         } else {
@@ -433,7 +442,7 @@ impl AppView {
                 let name = installed.theme.name.clone();
                 let saved_id = installed.theme.id.clone();
                 self.installed_themes = crate::marketplace::list_installed_themes();
-                self.theme_studio = None;
+                self.dismiss_theme_studio();
                 self.set_custom_theme(Some(saved_id), window, cx);
                 if also_upload {
                     self.upload_local_theme(installed, cx);
@@ -448,7 +457,7 @@ impl AppView {
     }
 
     pub(super) fn render_theme_studio(&self, cx: &mut Context<Self>) -> Div {
-        let Some(studio) = &self.theme_studio else {
+        let Some(studio) = self.theme_studio.as_ref().or(self.motion.departing_studio.as_ref()) else {
             return div();
         };
         let fg = cx.theme().foreground;
@@ -889,8 +898,8 @@ impl AppView {
             .flex()
             .flex_col()
             .gap_5()
-            .child(h_flex().child(back))
-            .child(top)
-            .child(h_flex().gap_4().items_start().flex_wrap().child(left_col).child(right_col))
+            .child(self.motion.row(h_flex().child(back)))
+            .child(self.motion.row(top))
+            .child(h_flex().gap_4().items_start().flex_wrap().child(self.motion.row(left_col)).child(self.motion.row(right_col)))
     }
 }

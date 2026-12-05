@@ -3,95 +3,92 @@
 use super::*;
 use std::time::Instant;
 
-const SETTLE: f32 = 0.48;
-const FADE: f32 = 0.20;
-const LEAVE: f32 = 0.09;
+use super::motion_rows::Rows;
+use super::plugins_page::{MarketplaceTab, Plugin};
+use super::route_motion::{ease_out, Pose, Turn};
 
-fn spring(seconds: f32, stiffness: f32, damping: f32) -> f32 {
-    let decay = damping / 2.;
-    let frequency = (stiffness - decay * decay).sqrt();
-    1. - (-decay * seconds).exp()
-        * ((frequency * seconds).cos() + decay / frequency * (frequency * seconds).sin())
-}
-
-fn ease_out(seconds: f32, duration: f32) -> f32 {
-    1. - (1. - (seconds / duration).clamp(0., 1.)).powi(3)
-}
-
-fn nav_top(page: Page, collapsed: bool) -> Option<f32> {
-    let header = if collapsed { 14. } else { 32. };
-    let (index, groups) = match page {
-        Page::Overview => (0., 1.),
-        Page::Games => (1., 1.),
-        Page::UsbMap => (2., 2.),
-        Page::Supported => (3., 2.),
-        Page::Plugins => (4., 2.),
-        _ => return None,
-    };
-    Some(index * 42. + groups * header)
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum Detail {
+    Root,
+    Device(String),
+    Profile(String),
+    Plugin(Plugin),
+    Studio,
 }
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Route {
-    page: Page,
-    detail: Option<String>,
+    pub(super) page: Page,
+    pub(super) detail: Detail,
     tab: Option<DeviceTab>,
-    depth: u8,
+    keyboard: bool,
+    pub(super) market: MarketplaceTab,
 }
 
 impl Route {
     pub(super) fn of(view: &AppView) -> Self {
-        let (detail, depth) = match view.page {
-            Page::Overview => (
-                view.devices.open.clone(),
-                u8::from(view.devices.open.is_some()),
-            ),
-            Page::Games => (
-                view.profile_editor.clone(),
-                u8::from(view.profile_editor.is_some()),
-            ),
-            Page::Plugins => {
-                let detail = if view.theme_studio.is_some() {
-                    Some("studio")
-                } else if view.plugin_open == Some(plugins_page::Plugin::Obs) {
-                    Some("obs")
-                } else if view.plugin_open.is_some() {
-                    Some("discord")
-                } else if view.marketplace_tab == plugins_page::MarketplaceTab::Themes {
-                    Some("themes")
-                } else {
-                    None
-                };
-                (detail.map(str::to_owned), u8::from(view.theme_studio.is_some() || view.plugin_open.is_some()))
-            }
-            _ => (None, 0),
+        let detail = match view.page {
+            Page::Overview => view.devices.open.clone().map(Detail::Device),
+            Page::Games => view.profile_editor.clone().map(Detail::Profile),
+            Page::Plugins if view.theme_studio.is_some() => Some(Detail::Studio),
+            Page::Plugins => view.plugin_open.map(Detail::Plugin),
+            _ => None,
+        }
+        .unwrap_or(Detail::Root);
+        let has_tabs = matches!(detail, Detail::Device(_) | Detail::Profile(_));
+        let keyboard = has_tabs
+            && view
+                .devices
+                .tiles
+                .get(view.devices.selected)
+                .is_some_and(|t| t.keyboard);
+        let market = if view.page == Page::Plugins {
+            view.marketplace_tab
+        } else {
+            MarketplaceTab::Plugins
         };
-        let tab = (depth > 0 && matches!(view.page, Page::Overview | Page::Games))
-            .then_some(view.devices.tab);
         Self {
             page: view.page,
             detail,
-            tab,
-            depth,
+            tab: has_tabs.then_some(view.devices.tab),
+            keyboard,
+            market,
         }
+    }
+
+    pub(super) fn tab(&self) -> DeviceTab {
+        self.tab.unwrap_or_default()
+    }
+
+    fn transition(&self, old: &Self) -> (Turn, f32) {
+        let (turn, forward) = if self.page != old.page {
+            (Turn::Page, order(self.page) >= order(old.page))
+        } else if self.detail != old.detail {
+            (Turn::Stage, !matches!(self.detail, Detail::Root))
+        } else if self.tab != old.tab {
+            (
+                Turn::Tab,
+                tab_index(self.tab(), self.keyboard) >= tab_index(old.tab(), old.keyboard),
+            )
+        } else {
+            (Turn::Tab, self.market == MarketplaceTab::Themes)
+        };
+        (turn, if forward { 1. } else { -1. })
     }
 }
 
-struct Slide {
-    from: f32,
-    to: f32,
-    at: Instant,
-    collapsed: bool,
-}
-
-impl Slide {
-    fn position(&self, now: Instant) -> f32 {
-        let t = now.duration_since(self.at).as_secs_f32();
-        if t >= SETTLE {
-            self.to
-        } else {
-            self.from + (self.to - self.from) * spring(t, 330., 30.)
-        }
+fn tab_index(tab: DeviceTab, keyboard: bool) -> u8 {
+    match tab {
+        DeviceTab::Overview => 0,
+        DeviceTab::Performance => 1,
+        DeviceTab::Actuation => 2,
+        DeviceTab::Keys => 3,
+        DeviceTab::Lighting if keyboard => 4,
+        DeviceTab::Buttons => 5,
+        DeviceTab::Lighting => 6,
+        DeviceTab::Receiver => 7,
+        DeviceTab::Advanced => 8,
+        DeviceTab::Profiles => 9,
     }
 }
 
@@ -104,7 +101,7 @@ struct Tint {
 impl Tint {
     fn opacity(&self, now: Instant) -> f32 {
         let t = now.duration_since(self.at).as_secs_f32();
-        self.from + (self.to - self.from) * ease_out(t, 0.15)
+        self.from + (self.to - self.from) * ease_out(t / 0.15)
     }
 }
 
@@ -112,18 +109,16 @@ impl Tint {
 pub(super) struct ShellMotion {
     hover: std::collections::HashMap<&'static str, Tint>,
     route: Option<Route>,
-    started: Option<Instant>,
-    old_page: Option<Page>,
-    direction: f32,
-    slide: Option<Slide>,
-    elapsed: Option<f32>,
+    transition: Option<(Turn, f32, Instant, Option<Route>)>,
+    last_page_switch: Option<Instant>,
+    pub(super) rail: super::sidebar_motion::RailMotion,
+    rows: Option<Rows>,
     stationary: std::cell::Cell<bool>,
+    pub(super) departing_studio: Option<super::theme_studio::ThemeStudio>,
 }
 
 pub(super) struct Frame {
-    pub(super) offset: f32,
-    pub(super) opacity: f32,
-    pub(super) outgoing: Option<(Page, f32, f32)>,
+    pub(super) outgoing: Option<(Route, Pose)>,
 }
 
 impl ShellMotion {
@@ -149,29 +144,12 @@ impl ShellMotion {
         self.hover.get(id).map_or(0., |t| t.opacity(Instant::now())) * 0.06
     }
 
-    pub(super) fn select(&mut self, from: Page, to: Page, collapsed: bool) {
-        if from == to {
-            return;
-        }
-        let now = Instant::now();
-        self.slide = nav_top(from, collapsed)
-            .zip(nav_top(to, collapsed))
-            .map(|(start, end)| {
-                let start = self
-                    .slide
-                    .as_ref()
-                    .filter(|s| s.collapsed == collapsed)
-                    .map_or(start, |s| s.position(now));
-                Slide {
-                    from: start,
-                    to: end,
-                    at: now,
-                    collapsed,
-                }
-            });
+    pub(super) fn select(&mut self, from: Page, to: Page, openness: f32) {
+        self.rail.select(from, to, openness);
     }
 
     pub(super) fn frame(&mut self, route: Route, window: &Window, reduced: bool) -> Frame {
+        self.rail.advance(window, reduced);
         let now = Instant::now();
         self.hover
             .retain(|_, tint| tint.to > 0. || now.duration_since(tint.at).as_secs_f32() < 0.15);
@@ -183,73 +161,103 @@ impl ShellMotion {
         {
             window.request_animation_frame();
         }
+        let frame = self.navigate(
+            route,
+            now,
+            reduced || !window.is_visible(),
+            window.last_input_was_keyboard(),
+        );
+        if !frame
+            .outgoing
+            .as_ref()
+            .is_some_and(|(old, _)| matches!(old.detail, Detail::Studio))
+        {
+            self.departing_studio = None;
+        }
+        if self.rows.is_some() {
+            window.request_animation_frame();
+        }
+        frame
+    }
+
+    fn navigate(&mut self, route: Route, now: Instant, immediate: bool, keyboard: bool) -> Frame {
         if self.route.as_ref() != Some(&route) {
-            if let Some(old) = &self.route {
-                self.direction = if route.page == old.page {
-                    if route.depth < old.depth {
-                        -1.
-                    } else {
-                        1.
-                    }
-                } else if order(route.page) < order(old.page) {
-                    -1.
-                } else {
-                    1.
-                };
-                self.old_page = (old.page != route.page && old.depth == 0).then_some(old.page);
-                self.started = Some(now);
+            if let Some(old) = self.route.replace(route.clone()) {
+                let (turn, direction) = route.transition(&old);
+                let rapid = turn == Turn::Page
+                    && self
+                        .last_page_switch
+                        .is_some_and(|at| now.duration_since(at) < Duration::from_millis(250));
+                if turn == Turn::Page {
+                    self.last_page_switch = Some(now);
+                }
+                self.transition =
+                    (!rapid && !immediate).then_some((turn, direction, now, Some(old)));
             }
-            self.route = Some(route);
         }
-        if reduced {
-            self.started = None;
-            self.slide = None;
-        }
-        self.elapsed = self
-            .started
-            .map(|at| now.duration_since(at).as_secs_f32())
-            .filter(|t| *t < SETTLE + 0.12);
-        if self.elapsed.is_none() {
-            self.old_page = None;
-            self.started = None;
-        }
-        let Some(t) = self.elapsed else {
-            return Frame {
-                offset: 0.,
-                opacity: 1.,
-                outgoing: None,
-            };
+        self.rows = None;
+        let Some((turn, direction, started, old)) = &mut self.transition else {
+            return Frame { outgoing: None };
         };
-        window.request_animation_frame();
-        let outgoing = self.old_page.filter(|_| t < LEAVE).map(|p| {
-            (
-                p,
-                -12. * self.direction * (t / LEAVE).powi(3),
-                1. - ease_out(t, LEAVE),
-            )
-        });
+        let elapsed = now.duration_since(*started).as_secs_f32();
+        if immediate || elapsed >= turn.duration() {
+            self.transition = None;
+            return Frame { outgoing: None };
+        }
+        // GPUI redraws on mouse→keyboard modality before resolving the key.
+        // Drop the old interactive tree from that redraw, including its tab
+        // stops and text inputs. Keep all incoming row and rail animations.
+        if keyboard {
+            old.take();
+        }
+        self.rows = Some(Rows::new(*turn, *direction, elapsed));
         Frame {
-            offset: self.direction * 14. * (1. - spring(t, 300., 28.)),
-            opacity: ease_out(t, FADE),
-            outgoing,
+            outgoing: old.as_ref().and_then(|route| {
+                turn.departing(elapsed, *direction)
+                    .map(|p| (route.clone(), p))
+            }),
         }
     }
 
-    /// Paint the departing page at rest while the destination enters.
     pub(super) fn at_rest<T>(&self, paint: impl FnOnce() -> T) -> T {
-        let previous = self.stationary.replace(true);
+        self.stationary.set(true);
         let result = paint();
-        self.stationary.set(previous);
+        self.stationary.set(false);
         result
     }
 
-    /// Stagger visible sections without restarting when a control changes.
-    pub(super) fn reveal(&self, row: Div, order: usize) -> Div {
-        let Some(t) = self.elapsed.filter(|_| !self.stationary.get()) else { return row };
-        let t = (t - order.min(10) as f32 * 0.012).max(0.);
-        row.relative()
-            .top(px(self.direction * 6. * (1. - spring(t, 400., 34.))))
-            .opacity(ease_out(t, FADE))
+    pub(super) fn row(&self, child: impl IntoElement) -> AnyElement {
+        match self.visible_rows() {
+            Some(rows) => rows.wrap(child),
+            None => child.into_any_element(),
+        }
+    }
+
+    pub(super) fn decoration(&self, child: impl IntoElement) -> AnyElement {
+        match self.visible_rows() {
+            Some(rows) => rows.decoration(child),
+            None => child.into_any_element(),
+        }
+    }
+
+    // Headers and tab strips keep their layout and stay on screen when a
+    // segment changes. Only the content below them participates in the turn.
+    pub(super) fn anchor(&self, child: impl IntoElement) -> AnyElement {
+        if self.rows.as_ref().is_some_and(|r| r.turn == Turn::Tab) {
+            if self.stationary.get() {
+                return super::motion_rows::hidden(child);
+            }
+            return child.into_any_element();
+        }
+        self.row(child)
+    }
+
+    pub(super) fn visible_rows(&self) -> Option<Rows> {
+        if self.stationary.get() {
+            None
+        } else {
+            self.rows.clone()
+        }
     }
 }
 
@@ -266,64 +274,109 @@ fn order(page: Page) -> usize {
     }
 }
 
-impl AppView {
-    pub(super) fn nav_selection(&self, cx: &App) -> Option<Div> {
-        let end = nav_top(self.page, self.sidebar_collapsed)?;
-        let top = self
-            .motion
-            .slide
-            .as_ref()
-            .filter(|slide| slide.collapsed == self.sidebar_collapsed && slide.to == end)
-            .map_or(end, |slide| slide.position(Instant::now()));
-        Some(
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .top(px(top))
-                .h(px(42.))
-                .rounded(px(8.))
-                .bg(Hsla {
-                    a: 0.10,
-                    ..cx.theme().foreground
-                }),
-        )
-    }
-}
-
 #[cfg(test)]
-mod tests {
+mod route_tests {
     use super::*;
 
-    #[::core::prelude::v1::test]
-    fn spring_starts_at_rest_and_sets_down_on_the_next_row() {
-        for (k, d) in [(330., 30.), (300., 28.), (400., 34.)] {
-            assert!(spring(0., k, d).abs() < 0.00001);
-            assert!((spring(SETTLE, k, d) - 1.).abs() < 0.002);
+    fn root(page: Page) -> Route {
+        Route {
+            page,
+            detail: Detail::Root,
+            tab: None,
+            keyboard: false,
+            market: MarketplaceTab::Plugins,
         }
-        assert_eq!(ease_out(0., FADE), 0.);
-        assert_eq!(ease_out(1., FADE), 1.);
     }
 
     #[::core::prelude::v1::test]
-    fn navigation_layout_accounts_for_each_section_and_collapsed_width() {
-        assert_eq!(nav_top(Page::Overview, false), Some(32.));
-        assert_eq!(nav_top(Page::UsbMap, false), Some(148.));
-        assert_eq!(nav_top(Page::Plugins, true), Some(196.));
-        assert_eq!(nav_top(Page::Settings, false), None);
+    fn rapid_section_switches_land_immediately_and_reset_the_previous_cascade() {
+        let mut motion = ShellMotion::default();
+        let time = Instant::now();
+        let ms = |n| time + Duration::from_millis(n);
+        assert!(motion
+            .navigate(root(Page::Overview), ms(0), false, false)
+            .outgoing
+            .is_none());
+        assert!(motion
+            .navigate(root(Page::Games), ms(50), false, false)
+            .outgoing
+            .is_some());
+        assert!(motion
+            .navigate(root(Page::UsbMap), ms(299), false, false)
+            .outgoing
+            .is_none());
+        assert!(motion.visible_rows().is_none());
+        assert!(motion
+            .navigate(root(Page::Settings), ms(549), false, false)
+            .outgoing
+            .is_some());
+        assert!(motion
+            .navigate(root(Page::Settings), ms(600), true, false)
+            .outgoing
+            .is_none());
+        assert!(motion.visible_rows().is_none());
+        assert!(motion
+            .navigate(root(Page::Settings), ms(605), false, false)
+            .outgoing
+            .is_none());
+        assert!(motion.visible_rows().is_none());
     }
-}
 
-pub(super) fn appear(view: Div, id: ElementId, millis: u64, rise: f32, cx: &App) -> AnyElement {
-    if cx.reduce_motion() {
-        return view.into_any_element();
+    #[::core::prelude::v1::test]
+    fn keyboard_input_retires_departing_controls_before_tab_traversal() {
+        let mut motion = ShellMotion::default();
+        let time = Instant::now();
+        let ms = |n| time + Duration::from_millis(n);
+        motion.navigate(root(Page::Games), ms(0), false, false);
+        assert!(motion
+            .navigate(root(Page::Settings), ms(1), false, false)
+            .outgoing
+            .is_some());
+        assert!(motion
+            .navigate(root(Page::Settings), ms(15), false, true)
+            .outgoing
+            .is_none());
+        assert!(motion.visible_rows().is_some());
+        assert!(motion
+            .navigate(root(Page::Settings), ms(20), false, false)
+            .outgoing
+            .is_none());
     }
-    view.relative()
-        .with_animation(
-            id,
-            Animation::new(Duration::from_millis(millis))
-                .with_easing(gpui_kit::base::animation::ease_out_cubic),
-            move |view, progress| view.opacity(progress).top(px((1. - progress) * rise)),
-        )
-        .into_any_element()
+
+    #[::core::prelude::v1::test]
+    fn detail_and_tab_changes_keep_the_previous_route_and_reverse_the_correct_axis() {
+        let mut motion = ShellMotion::default();
+        let time = Instant::now();
+        let ms = |n| time + Duration::from_millis(n);
+        let library = root(Page::Games);
+        let details = Route {
+            detail: Detail::Profile("demo".into()),
+            tab: Some(DeviceTab::Performance),
+            ..library.clone()
+        };
+        let buttons = Route {
+            tab: Some(DeviceTab::Buttons),
+            ..details.clone()
+        };
+        motion.navigate(library.clone(), ms(0), false, false);
+        motion.navigate(details.clone(), ms(20), false, false);
+        let (old, pose) = motion
+            .navigate(details.clone(), ms(90), false, false)
+            .outgoing
+            .unwrap();
+        assert!(old == library && pose.y < 0. && pose.x == 0.);
+        motion.navigate(buttons.clone(), ms(400), false, false);
+        motion.navigate(details.clone(), ms(800), false, false);
+        let (old, pose) = motion
+            .navigate(details.clone(), ms(850), false, false)
+            .outgoing
+            .unwrap();
+        assert!(old == buttons && pose.x > 0. && pose.y == 0.);
+        motion.navigate(library.clone(), ms(1200), false, false);
+        let (old, pose) = motion
+            .navigate(library, ms(1270), false, false)
+            .outgoing
+            .unwrap();
+        assert!(old == details && pose.y > 0. && pose.x == 0.);
+    }
 }

@@ -420,6 +420,7 @@ impl AppView {
         let list_state = self.updates_list.clone();
         let stage = release_stage(APP_VERSION);
 
+        let rows = self.motion.visible_rows();
         list(list_state, move |ix, _window, cx| {
             let c = colors;
             let body: AnyElement = match ix {
@@ -473,7 +474,8 @@ impl AppView {
                     None => div().into_any_element(),
                 },
             };
-            div().w_full().max_w(px(920.)).px(px(PAGE_PAD)).py_1p5().child(body).into_any_element()
+            let row = div().w_full().max_w(px(920.)).px(px(PAGE_PAD)).py_1p5().child(body);
+            match &rows { Some(motion) => motion.wrap(row), None => row.into_any_element() }
         })
         .size_full()
         .into_any_element()

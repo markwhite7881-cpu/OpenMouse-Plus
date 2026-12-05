@@ -725,14 +725,14 @@ impl AppView {
             .max_w(px(1120.))
             .gap_5()
             .pb_8()
-            .child(header);
+            .child(self.motion.row(header));
 
         let body = if let (Some(topo), Some(advice)) = (&self.usb_map.topology, &self.usb_map.advice) {
-            body.child(self.render_visual_map_panel(topo, advice, cx))
-                .child(self.render_summary_panel(topo, advice, cx))
-                .child(self.render_reasoning_section(&advice.reasoning, cx))
+            body.child(self.motion.row(self.render_visual_map_panel(topo, advice, cx)))
+                .child(self.motion.row(self.render_summary_panel(topo, advice, cx)))
+                .child(self.motion.row(self.render_reasoning_section(&advice.reasoning, cx)))
         } else {
-            body.child(
+            body.child(self.motion.row(
                 panel(cx)
                     .py_8()
                     .items_center()
@@ -743,7 +743,7 @@ impl AppView {
                         } else {
                             "Click Rescan to map your USB ports."
                         }),
-                    ),
+                    )),
             )
         };
 

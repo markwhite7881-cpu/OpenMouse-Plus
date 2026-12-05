@@ -6,6 +6,24 @@ use anyhow::{ensure, Context as _};
 use image::RgbaImage;
 
 impl WindowCapture {
+    /// QPC in the same 100-ns units as the presentation timestamp on a WGC frame.
+    pub(crate) fn review_clock() -> anyhow::Result<i64> {
+        let mut frequency = 0;
+        unsafe { QueryPerformanceFrequency(&mut frequency)?; }
+        Ok(qpc_time(frequency)?)
+    }
+
+    pub(crate) fn review_sample(&self) -> anyhow::Result<Option<(i64, RgbaImage)>> {
+        ensure!(self.pid == std::process::id(), "capture must belong to this test process");
+        let Some(frame) = self.next_frame()? else { return Ok(None) };
+        let image = (|| -> anyhow::Result<_> {
+            let timestamp = frame.SystemRelativeTime()?.Duration;
+            Ok((timestamp, self.review_readback(&frame)?))
+        })();
+        frame.Close()?;
+        image.map(Some)
+    }
+
     pub(crate) fn review_frame(&self) -> anyhow::Result<Option<RgbaImage>> {
         ensure!(self.pid == std::process::id(), "capture must belong to this test process");
         let mut latest = None;

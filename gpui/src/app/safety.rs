@@ -24,7 +24,8 @@ pub(super) struct Confirm {
     title: String,
     detail: String,
     proceed: &'static str,
-    then: Pending,
+    then: Option<Pending>,
+    motion: transient::SurfaceMotion,
 }
 
 /// An edit waiting for the device to be free. A newer edit of the same thing
@@ -313,7 +314,8 @@ impl AppView {
             title: warning.title.into(),
             detail: warning.detail.into(),
             proceed: warning.proceed,
-            then: Pending::Control { key: tile.key.clone(), id: id.to_string(), value: value.clone() },
+            then: Some(Pending::Control { key: tile.key.clone(), id: id.to_string(), value: value.clone() }),
+            motion: transient::SurfaceMotion::enter(std::time::Instant::now(), cx.reduce_motion()),
         });
         cx.notify();
         true
@@ -333,7 +335,8 @@ impl AppView {
             title: title.into(),
             detail: detail.into(),
             proceed,
-            then: Pending::Onboard { key: tile.key.clone(), action, value },
+            then: Some(Pending::Onboard { key: tile.key.clone(), action, value }),
+            motion: transient::SurfaceMotion::enter(std::time::Instant::now(), cx.reduce_motion()),
         });
         cx.notify();
     }
@@ -343,7 +346,8 @@ impl AppView {
             title: "Clear this profile?".into(),
             detail: format!("The saved settings for {} on this device will be deleted.", self.game_name(game)),
             proceed: "Clear profile",
-            then: Pending::ClearProfile { game: game.to_string(), device: device.to_string() },
+            then: Some(Pending::ClearProfile { game: game.to_string(), device: device.to_string() }),
+            motion: transient::SurfaceMotion::enter(std::time::Instant::now(), cx.reduce_motion()),
         });
         cx.notify();
     }
@@ -353,18 +357,25 @@ impl AppView {
             title: "Remove from your list?".into(),
             detail: format!("{} and its profiles will be deleted. The program itself stays.", self.game_name(game)),
             proceed: "Remove",
-            then: Pending::RemoveGame(game.to_string()),
+            then: Some(Pending::RemoveGame(game.to_string())),
+            motion: transient::SurfaceMotion::enter(std::time::Instant::now(), cx.reduce_motion()),
         });
         cx.notify();
     }
 
-    fn answer_confirm(&mut self, yes: bool, cx: &mut Context<Self>) {
-        let Some(confirm) = self.confirm.take() else { return };
+    pub(super) fn answer_confirm(&mut self, yes: bool, cx: &mut Context<Self>) {
+        let Some(confirm) = &mut self.confirm else { return };
+        let Some(pending) = confirm.then.take() else { return };
+        if cx.reduce_motion() {
+            self.confirm = None;
+        } else {
+            confirm.motion.leave(std::time::Instant::now());
+        }
         cx.notify();
         if !yes {
             return;
         }
-        match confirm.then {
+        match pending {
             Pending::Control { key, id, value } => {
                 // The device may have been unplugged while the question was up.
                 if self.devices.tiles.get(self.devices.selected).is_some_and(|t| t.key == key) {
@@ -389,36 +400,37 @@ impl AppView {
     }
 
     /// The question, over a dimmed window that takes no other clicks.
-    pub(super) fn render_confirm(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let confirm = self.confirm.as_ref()?;
-        let buttons = h_flex()
-            .gap_2()
-            .justify_end()
-            .child(
-                Button::new("confirm-cancel")
-                    .ghost()
-                    .label("Cancel")
-                    .on_click(cx.listener(|this, _, _, cx| this.answer_confirm(false, cx))),
-            )
-            .child(
-                Button::new("confirm-proceed")
-                    .primary()
-                    .label(confirm.proceed)
-                    .on_click(cx.listener(|this, _, _, cx| this.answer_confirm(true, cx))),
-            );
+    pub(super) fn render_confirm(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let confirm = self.confirm.as_mut()?;
+        let Some(pose) = confirm.motion.frame(std::time::Instant::now(), cx.reduce_motion(), window) else {
+            self.confirm = None;
+            return None;
+        };
+        let active = confirm.then.is_some();
+        // Keep both buttons' original geometry and colours through dismissal.
+        // A dismissed action has no handler or keyboard tab stop.
+        let buttons = h_flex().gap_2().justify_end()
+            .child(Button::new("confirm-cancel")
+                .ghost().label("Cancel").tab_stop(active)
+                .when(active, |button| button.on_click(cx.listener(|this, _, _, cx| this.answer_confirm(false, cx)))))
+            .child(Button::new("confirm-proceed")
+                .primary().label(confirm.proceed).tab_stop(active)
+                .when(active, |button| button.on_click(cx.listener(|this, _, _, cx| this.answer_confirm(true, cx)))));
         Some(
             div()
                 .absolute()
                 .top(px(0.))
                 .left(px(0.))
                 .size_full()
+                // The dismissing dialog still covers its controls. A double click
+                // must not fall through to another action behind the visible sheet.
                 .occlude()
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(Hsla { h: 0.0, s: 0.0, l: 0.0, a: 0.55 })
+                .bg(Hsla { h: 0.0, s: 0.0, l: 0.0, a: 0.55 * pose.alpha })
                 .child(
-                    motion::appear(div()
+                    div().relative().top(px(pose.y)).opacity(pose.alpha)
                         .w(px(420.))
                         .max_w_full()
                         .mx_4()
@@ -434,8 +446,9 @@ impl AppView {
                         .text_color(cx.theme().foreground)
                         .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(confirm.title.clone()))
                         .child(div().text_sm().text_color(cx.theme().muted_foreground).child(confirm.detail.clone()))
-                        .child(buttons), "confirm-arrival".into(), 200, 14., cx),
+                        .child(buttons),
                 )
+                .when(!active, |overlay| overlay.child(div().absolute().inset_0().occlude()))
                 .into_any_element(),
         )
     }

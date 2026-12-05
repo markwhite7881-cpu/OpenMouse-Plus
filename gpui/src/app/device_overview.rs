@@ -60,15 +60,15 @@ impl AppView {
         let muted = cx.theme().muted_foreground;
         let mut col = div().flex().flex_col().gap_4().w_full().min_w_0();
         if let Some(banner) = self.render_status_banner(key, r, cx) {
-            col = col.child(banner);
+            col = col.child(self.motion.row(banner));
         }
         if let Some(game) = self.locked_game() {
-            col = col.child(div().text_sm().text_color(muted).child(format!(
+            col = col.child(self.motion.row(div().text_sm().text_color(muted).child(format!(
                 "Locked while {game} is running - these are your game profile's settings, and they're editable again once the game closes."
-            )));
+            ))));
         }
         if let Some(quick) = self.render_quick_settings(r, cx) {
-            col = col.child(quick);
+            col = col.child(self.motion.row(quick));
         }
 
         let mut facts: Vec<(&str, String)> = Vec::new();
@@ -112,18 +112,18 @@ impl AppView {
                         .child(div().min_w_0().flex_1().text_right().font_weight(FontWeight::MEDIUM).text_color(fg).child(value)),
                 );
             }
-            col = col.child(card);
+            col = col.child(self.motion.row(card));
         }
 
         if r.battery.is_some() {
-            col = col.child(self.render_battery_graph(key, r.charging, cx));
+            col = col.child(self.motion.row(self.render_battery_graph(key, r.charging, cx)));
         }
 
         if self.devices.writing.is_some() && self.settings.instant_apply {
-            col = col.child(div().text_sm().text_color(muted).child(self.progress_label("Applying…")));
+            col = col.child(self.motion.row(div().text_sm().text_color(muted).child(self.progress_label("Applying…"))));
         }
         if let Some(error) = &self.devices.write_error {
-            col = col.child(div().text_sm().text_color(cx.theme().danger).child(format!("Could not apply: {error}")));
+            col = col.child(self.motion.row(div().text_sm().text_color(cx.theme().danger).child(format!("Could not apply: {error}"))));
         }
         col.into_any_element()
     }

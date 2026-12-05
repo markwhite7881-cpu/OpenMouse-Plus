@@ -518,39 +518,39 @@ impl AppView {
         grid
     }
 
-    pub(super) fn render_keyboard(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_keyboard(&self, tab: DeviceTab, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let mut col = div().flex().flex_col().gap_3().flex_1().min_w_0().max_w(px(900.));
-        let lighting = self.devices.tab == DeviceTab::Lighting;
+        let lighting = tab == DeviceTab::Lighting;
         let ready = if lighting { self.keyboard.lights.is_some() } else { self.keyboard.board.is_some() };
         if !ready {
-            col = col.child(div().text_sm().text_color(muted).child(if self.keyboard.busy {
+            col = col.child(self.motion.row(div().text_sm().text_color(muted).child(if self.keyboard.busy {
                 "Reading the keyboard…"
             } else {
                 "The keyboard has not been read yet."
-            }));
+            })));
             if !self.keyboard.busy {
-                col = col.child(h_flex().child(Button::new("kb-retry").compact().label("Read again").on_click(
+                col = col.child(self.motion.row(h_flex().child(Button::new("kb-retry").compact().label("Read again").on_click(
                     cx.listener(|this, _, _, cx| {
                         let tab = this.devices.tab;
                         this.load_keyboard_tab(tab, cx);
                     }),
-                )));
+                ))));
             }
         } else if lighting {
-            col = col.children(self.keyboard.lights.as_ref().map(|lights| self.render_key_lights(lights, cx)));
+            col = col.children(self.keyboard.lights.as_ref().map(|lights| self.motion.row(self.render_key_lights(lights, cx))));
         } else if let Some(board) = &self.keyboard.board {
-            col = if self.devices.tab == DeviceTab::Keys {
-                col.children(self.render_key_assignments(board, cx))
+            col = if tab == DeviceTab::Keys {
+                col.children(self.render_key_assignments(board, cx).into_iter().map(|r| self.motion.row(r)))
             } else {
-                col.children(self.render_actuation(board, cx))
+                col.children(self.render_actuation(board, cx).into_iter().map(|r| self.motion.row(r)))
             };
         }
         if ready && self.keyboard.busy {
-            col = col.child(div().text_sm().text_color(muted).child("Working…"));
+            col = col.child(self.motion.row(div().text_sm().text_color(muted).child("Working…")));
         }
         if let Some(error) = &self.keyboard.error {
-            col = col.child(div().text_sm().text_color(cx.theme().danger).child(error.clone()));
+            col = col.child(self.motion.row(div().text_sm().text_color(cx.theme().danger).child(error.clone())));
         }
         col.into_any_element()
     }

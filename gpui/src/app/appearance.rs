@@ -28,6 +28,77 @@ pub(super) const ACCENT_SWATCHES: [(&str, f32); 8] = [
 
 pub(super) const ACCENT_SWATCH_SIZE: f32 = 28.0;
 
+#[derive(Clone, Copy, Default)]
+struct SwatchPress {
+    down: bool,
+    hold_until: Option<std::time::Instant>,
+}
+
+#[derive(IntoElement)]
+struct AccentSwatch {
+    index: usize,
+    hue: f32,
+    selected: bool,
+}
+
+impl RenderOnce for AccentSwatch {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let id = ElementId::NamedInteger("accent-feedback".into(), self.index as u64);
+        let state = window.use_keyed_state(id.clone(), cx, |_, _| SwatchPress::default());
+        let now = std::time::Instant::now();
+        if !window.is_window_active() && state.read(cx).down {
+            state.update(cx, |s, _| *s = SwatchPress::default());
+        }
+        let press = *state.read(cx);
+        let holding = press.hold_until.is_some_and(|end| now < end);
+        let pressed = !cx.reduce_motion() && (press.down || holding);
+        if pressed && !press.down && window.is_visible() {
+            window.request_animation_frame();
+        }
+        // Unit-mass springs match the settings tiles' press (620, 34) and
+        // release (400, 21). Only the painted circle changes size.
+        let spring = if pressed {
+            gpui_kit::base::Spring::new(Duration::from_millis(252)).with_damping(0.683)
+        } else {
+            gpui_kit::base::Spring::new(Duration::from_millis(314)).with_damping(0.525)
+        };
+        let depth = gpui_kit::base::spring(
+            (id.clone(), "depth"), if pressed { 1.0_f32 } else { 0.0 }, spring, window, cx,
+        );
+        let release = |state: Entity<SwatchPress>| move |_: &MouseUpEvent, _: &mut Window, cx: &mut App| {
+            if state.read(cx).down {
+                state.update(cx, |s, cx| {
+                    s.down = false;
+                    cx.notify();
+                });
+            }
+        };
+        let down = state.clone();
+        div()
+            .id(id)
+            .size_full().flex().items_center().justify_center()
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                if !cx.reduce_motion() {
+                    down.update(cx, |s, cx| {
+                        s.down = true;
+                        s.hold_until = Some(std::time::Instant::now() + Duration::from_millis(100));
+                        cx.notify();
+                    });
+                }
+            })
+            .on_mouse_up(MouseButton::Left, release(state.clone()))
+            .on_mouse_up_out(MouseButton::Left, release(state))
+            .child(
+                div()
+                    .size(px(ACCENT_SWATCH_SIZE * (1. - 0.2 * depth)))
+                    .rounded_full()
+                    .bg(crate::theme::picked_accent_hsla(self.hue))
+                    .border_2()
+                    .border_color(if self.selected { cx.theme().foreground } else { cx.theme().transparent }),
+            )
+    }
+}
+
 impl AppView {
     /// Switch theme; mirrors the Settings theme switcher. Paints through
     /// [`crate::theme::apply_choice`] so every window refreshes. Switching
@@ -219,20 +290,12 @@ impl AppView {
             .children(ACCENT_SWATCHES.iter().enumerate().map(|(index, (_, hue))| {
                 let hue = *hue;
                 let value = crate::theme::picked_accent(hue);
-                let selected = selected_accent == Some(value);
                 div()
                     .id(("accent-swatch", index))
                     .flex_none()
                     .size(px(ACCENT_SWATCH_SIZE))
-                    .rounded_full()
-                    .bg(crate::theme::picked_accent_hsla(hue))
-                    .border_2()
-                    .border_color(if selected {
-                        cx.theme().foreground
-                    } else {
-                        Hsla { a: 0.0, ..cx.theme().foreground }
-                    })
                     .cursor_pointer()
+                    .child(AccentSwatch { index, hue, selected: selected_accent == Some(value) })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.set_accent(Some(value), window, cx);
                     }))

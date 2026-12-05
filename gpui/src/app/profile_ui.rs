@@ -529,6 +529,7 @@ impl AppView {
         game_id: &str,
         view_width: f32,
         view_height: f32,
+        tab: DeviceTab,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let fg = cx.theme().foreground;
@@ -728,7 +729,7 @@ impl AppView {
         });
 
         let body: AnyElement = match target_tile {
-            None => h_flex().p_4().gap_3().rounded(px(10.)).bg(cx.theme().sidebar)
+            None => self.motion.row(h_flex().p_4().gap_3().rounded(px(10.)).bg(cx.theme().sidebar)
                 .border_1().border_color(border)
                 .child(Icon::new(IconName::Mouse).size(px(22.)).text_color(muted))
                 .child(
@@ -736,10 +737,10 @@ impl AppView {
                         .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Connect a mouse"))
                         .child(div().text_xs().text_color(muted).child("Its settings will appear here for this profile.")),
                 )
-                .into_any_element(),
+                ),
             Some(tile) => {
                 let virtual_tile = tile_with_profile(tile, &active_profile);
-                self.render_device_body(&virtual_tile, view_width, view_height, true, cx)
+                self.render_device_body(&virtual_tile, view_width, view_height, true, tab, cx)
             }
         };
 
@@ -752,8 +753,8 @@ impl AppView {
             .py_4()
             .gap_4()
             .overflow_hidden()
-            .child(header)
-            .children(picker)
+            .child(self.motion.anchor(header))
+            .children(picker.map(|p| self.motion.anchor(p)))
             .child(body)
             // The device body's button rows open their picker here too.
             .children(self.render_button_modal(cx))

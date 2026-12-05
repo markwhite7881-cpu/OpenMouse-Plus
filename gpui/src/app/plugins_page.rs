@@ -69,13 +69,13 @@ impl Plugin {
 }
 
 impl AppView {
-    pub(super) fn render_plugins(&self, cx: &mut Context<Self>) -> AnyElement {
-        let (body, narrow) = if self.theme_studio.is_some() {
+    pub(super) fn render_plugins(&self, route: &motion::Route, cx: &mut Context<Self>) -> AnyElement {
+        let (body, narrow) = if matches!(route.detail, motion::Detail::Studio) {
             (self.render_theme_studio(cx), false)
-        } else if let Some(plugin) = self.plugin_open {
+        } else if let motion::Detail::Plugin(plugin) = route.detail {
             (self.render_plugin(plugin, cx), true)
         } else {
-            (self.render_marketplace_home(cx), false)
+            (self.render_marketplace_home(route.market, cx), false)
         };
         let mut root = div()
             .relative()
@@ -448,12 +448,12 @@ impl AppView {
         .detach();
     }
 
-    fn render_marketplace_home(&self, cx: &mut Context<Self>) -> Div {
+    fn render_marketplace_home(&self, tab: MarketplaceTab, cx: &mut Context<Self>) -> Div {
         let tabs = segmented(cx)
             .child(self.chip(
                 "marketplace-tab-plugins".into(),
                 "Plugins".into(),
-                self.marketplace_tab == MarketplaceTab::Plugins,
+                tab == MarketplaceTab::Plugins,
                 cx,
                 |this, cx| {
                     this.marketplace_tab = MarketplaceTab::Plugins;
@@ -463,7 +463,7 @@ impl AppView {
             .child(self.chip(
                 "marketplace-tab-themes".into(),
                 "Themes".into(),
-                self.marketplace_tab == MarketplaceTab::Themes,
+                tab == MarketplaceTab::Themes,
                 cx,
                 |this, cx| {
                     this.marketplace_tab = MarketplaceTab::Themes;
@@ -471,13 +471,13 @@ impl AppView {
                 },
             ));
 
-        let content = match self.marketplace_tab {
+        let content = match tab {
             MarketplaceTab::Plugins => self.render_plugin_tiles(cx),
             MarketplaceTab::Themes => self.render_themes_tab(cx),
         };
         div()
-            .child(page_heading("Marketplace", "Plugins and themes for OpenMouse.", cx))
-            .child(tabs)
+            .child(self.motion.anchor(page_heading("Marketplace", "Plugins and themes for OpenMouse.", cx)))
+            .child(self.motion.anchor(tabs))
             .child(content)
     }
 
@@ -705,7 +705,7 @@ impl AppView {
                     }),
             );
 
-        let mut col = div().flex().flex_col().gap_6().child(toolbar);
+        let mut col = div().flex().flex_col().gap_6().child(self.motion.row(toolbar));
 
         // Live preview banner.
         if let Some(preview) = &self.marketplace_preview {
@@ -717,7 +717,7 @@ impl AppView {
                 .iter()
                 .find(|t| t.id == preview_id)
                 .cloned();
-            col = col.child(
+            col = col.child(self.motion.row(
                 h_flex()
                     .justify_between()
                     .items_center()
@@ -757,7 +757,7 @@ impl AppView {
                                         })),
                                 )
                             }),
-                    ),
+                    )),
             );
         }
 
@@ -790,7 +790,7 @@ impl AppView {
                 let upload_item = (*item).clone();
                 let remove_id = id.clone();
                 let remove_name = item.theme.name.clone();
-                local_grid = local_grid.child(
+                local_grid = local_grid.child(self.motion.row(
                     div()
                         .w(px(320.))
                         .max_w_full()
@@ -885,7 +885,7 @@ impl AppView {
                                             cx.notify();
                                         })),
                                 ),
-                        ),
+                        )),
                 );
             }
             col = col.child(
@@ -893,7 +893,7 @@ impl AppView {
                     .flex()
                     .flex_col()
                     .gap_3()
-                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Your custom themes"))
+                    .child(self.motion.row(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Your custom themes")))
                     .child(local_grid),
             );
         }
@@ -918,7 +918,7 @@ impl AppView {
             let remove_id = id.clone();
             let remove_name = entry.name.clone();
 
-            catalog_grid = catalog_grid.child(
+            catalog_grid = catalog_grid.child(self.motion.row(
                 div()
                     .w(px(320.))
                     .max_w_full()
@@ -1147,7 +1147,7 @@ impl AppView {
                                         })),
                                 )
                             }),
-                    ),
+                    )),
             );
         }
 
@@ -1157,9 +1157,9 @@ impl AppView {
                 .flex_col()
                 .gap_3()
                 .child(catalog_grid)
-                .child(div().text_xs().text_color(muted).child(
+                .child(self.motion.row(div().text_xs().text_color(muted).child(
                     "Drop any custom .css theme into the themes folder and click Refresh to load it immediately.",
-                )),
+                ))),
         )
     }
 
@@ -1283,7 +1283,7 @@ impl AppView {
                 Plugin::Obs => self.settings.obs_overlay && self.obs.is_running(),
                 Plugin::Discord => self.settings.discord_presence && self.presence.is_connected(),
             };
-            tiles = tiles.child(
+            tiles = tiles.child(self.motion.row(
                 panel(cx)
                     .id(plugin.name())
                     .min_w(px(280.))
@@ -1352,7 +1352,7 @@ impl AppView {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.plugin_open = Some(plugin);
                         cx.notify();
-                    })),
+                    }))),
             );
         }
         tiles
@@ -1392,7 +1392,7 @@ impl AppView {
             Plugin::Obs => self.render_obs_plugin(card, cx),
             Plugin::Discord => self.render_discord_plugin(card, cx),
         };
-        div().child(top).child(title).child(card)
+        div().child(self.motion.row(top)).child(self.motion.row(title)).child(self.motion.row(card))
     }
 
     fn render_discord_plugin(&self, mut card: Div, cx: &mut Context<Self>) -> Div {

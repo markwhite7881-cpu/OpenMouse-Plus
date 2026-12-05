@@ -6,7 +6,7 @@ impl AppView {
     /// Per-device settings: sensitivity, polling rate, lift-off distance and
     /// gaming-surface mode, written through the shared protocol drivers.
     /// With instant apply off, edits are staged and the bottom bar applies them.
-    pub(super) fn render_device_page(&self, tile: &Tile, view_width: f32, view_height: f32, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_device_page(&self, tile: &Tile, view_width: f32, view_height: f32, selected_tab: DeviceTab, cx: &mut Context<Self>) -> AnyElement {
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
         let busy = self.devices.writing.is_some();
@@ -56,7 +56,7 @@ impl AppView {
             );
 
 
-        let body = self.render_device_body(tile, view_width, view_height, false, cx);
+        let body = self.render_device_body(tile, view_width, view_height, false, selected_tab, cx);
 
         let show_bar = !staged.is_empty();
         let apply_bar = div()
@@ -115,7 +115,7 @@ impl AppView {
                     .py_5()
                     .gap_4()
                     .overflow_hidden()
-                    .child(header)
+                    .child(self.motion.anchor(header))
                     .child(body),
             )
             .when(show_bar, |this| this.child(apply_bar))
@@ -131,6 +131,7 @@ impl AppView {
         view_width: f32,
         view_height: f32,
         profile_mode: bool,
+        selected_tab: DeviceTab,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let fg = cx.theme().foreground;
@@ -146,31 +147,31 @@ impl AppView {
         let section = |title: &str, cx: &App| panel(cx).child(heading(title));
 
         let content: AnyElement = match &tile.status {
-            TileStatus::Connected(r) if self.devices.tab == DeviceTab::Overview => self.render_device_overview(&tile.key, r, cx),
+            TileStatus::Connected(r) if selected_tab == DeviceTab::Overview => self.render_device_overview(&tile.key, r, cx),
             TileStatus::Connected(r)
                 if tile.keyboard
-                    && (matches!(self.devices.tab, DeviceTab::Actuation | DeviceTab::Keys)
-                        || (self.devices.tab == DeviceTab::Lighting && r.keyboard.lighting)) =>
+                    && (matches!(selected_tab, DeviceTab::Actuation | DeviceTab::Keys)
+                        || (selected_tab == DeviceTab::Lighting && r.keyboard.lighting)) =>
             {
-                self.render_keyboard(cx)
+                self.render_keyboard(selected_tab, cx)
             }
-            TileStatus::Connected(r) if self.devices.tab != DeviceTab::Performance => self.render_extra_tab(r, cx),
+            TileStatus::Connected(r) if selected_tab != DeviceTab::Performance => self.render_extra_tab(r, selected_tab, cx),
             TileStatus::Connected(r) => {
                 let mut col = div().flex().flex_col().gap_3().flex_1().min_w_0().max_w(px(720.));
 
                 if let Some(banner) = self.render_status_banner(&tile.key, r, cx) {
-                    col = col.child(banner);
+                    col = col.child(self.motion.row(banner));
                 }
 
                 if profile_mode && !tile.keyboard {
-                    col = col.child(self.render_turnscale(cx));
+                    col = col.child(self.motion.row(self.render_turnscale(cx)));
                 }
 
                 // Locked while a game profile is in control of this device.
                 if let Some(game) = self.locked_game() {
-                    col = col.child(div().text_sm().text_color(muted).child(format!(
+                    col = col.child(self.motion.row(div().text_sm().text_color(muted).child(format!(
                         "Locked while {game} is running - these are your game profile's settings, and they're editable again once the game closes."
-                    )));
+                    ))));
                 }
 
                 // Sensitivity. Hidden when the driver reports no real DPI (a
@@ -193,14 +194,14 @@ impl AppView {
                         "The running profile has no DPI stages this app can edit. Pick or set up a profile on the Profiles tab."
                     };
                     match running.and_then(|p| self.render_logitech_stages(p, cx)) {
-                        Some(stages) => col = col.child(stages),
-                        None => col = col.child(div().text_sm().text_color(muted).child(note)),
+                        Some(stages) => col = col.child(self.motion.row(stages)),
+                        None => col = col.child(self.motion.row(div().text_sm().text_color(muted).child(note))),
                     }
                     if unread {
-                        col = col.child(
+                        col = col.child(self.motion.row(
                             Button::new("stages-read-again")
                                 .label("Read DPI stages")
-                                .on_click(cx.listener(|this, _, _, cx| this.load_onboard_profiles(cx))),
+                                .on_click(cx.listener(|this, _, _, cx| this.load_onboard_profiles(cx)))),
                         );
                     }
                 }
@@ -287,12 +288,12 @@ impl AppView {
                         );
                     }
                     let now = if (cur_y - current).abs() > 0.5 { format!("now {current:.0} (Y {cur_y:.0})") } else { format!("now {current:.0}") };
-                    col = col.child(card.child(div().text_xs().text_color(muted).child(now)));
+                    col = col.child(self.motion.row(card.child(div().text_xs().text_color(muted).child(now))));
                 }
 
                 for group in r.tabs.performance.iter().filter(|g| g.title == "DPI stages") {
                     let presets = r.controls.as_ref().map(|c| c.dpi_presets.as_slice()).unwrap_or_default();
-                    col = col.child(self.render_dpi_stages(group, presets, cx));
+                    col = col.child(self.motion.row(self.render_dpi_stages(group, presets, cx)));
                 }
 
                 if !r.polling_rates.is_empty() {
@@ -317,7 +318,7 @@ impl AppView {
                     if read_only {
                         card = card.child(div().text_xs().text_color(muted).child("This mouse reports its polling rate but doesn't let it be changed."));
                     }
-                    col = col.child(card);
+                    col = col.child(self.motion.row(card));
                 }
 
                 let lod_options: Vec<String> =
@@ -342,13 +343,13 @@ impl AppView {
                             },
                         ));
                     }
-                    col = col.child(section("Lift-off distance", cx).child(h_flex().child(row.when(disabled, |r| r.opacity(0.45)))).child(div().text_xs().text_color(muted).child(
+                    col = col.child(self.motion.row(section("Lift-off distance", cx).child(h_flex().child(row.when(disabled, |r| r.opacity(0.45)))).child(div().text_xs().text_color(muted).child(
                         if disabled {
                             "Available with a gaming surface mode selected - lift-off distance is ignored while surface tracking is off."
                         } else {
                             "How far you can lift the mouse before tracking stops. Higher values keep tracking a little longer."
                         },
-                    )));
+                    ))));
                 }
 
                 if let (Some(current), Some(c)) = (&r.surface, &r.controls) {
@@ -363,9 +364,9 @@ impl AppView {
                             move |this, cx| this.edit("surface", serde_json::json!(mode), cx),
                         ));
                     }
-                    col = col.child(section("Gaming surface mode", cx).child(h_flex().child(row)).child(div().text_xs().text_color(muted).child(
+                    col = col.child(self.motion.row(section("Gaming surface mode", cx).child(h_flex().child(row)).child(div().text_xs().text_color(muted).child(
                         "Tunes the sensor for gaming mouse pads. Auto lets the mouse decide; turn it off if tracking misbehaves on a non-gaming surface.",
-                    )));
+                    ))));
                 }
 
                 // Everything else the device reports (sleep, motion sync, DPI stages,
@@ -373,7 +374,7 @@ impl AppView {
                 // shared JS with the Tauri tab's own gating. These apply immediately.
                 for group in r.tabs.performance.iter().filter(|g| g.title != "DPI stages") {
                     if super::curve_panel::is_curve(group) {
-                        col = col.child(self.render_curve(group, cx));
+                        col = col.child(self.motion.row(self.render_curve(group, cx)));
                         continue;
                     }
                     let mut card = section(&group.title, cx);
@@ -383,23 +384,22 @@ impl AppView {
                         }
                         card = card.child(self.render_control(control, cx));
                     }
-                    col = col.child(card);
+                    col = col.child(self.motion.row(card));
                 }
 
                 if busy && instant {
-                    col = col.child(div().text_sm().text_color(muted).child(self.progress_label("Applying…")));
+                    col = col.child(self.motion.row(div().text_sm().text_color(muted).child(self.progress_label("Applying…"))));
                 }
                 if let Some(error) = &self.devices.write_error {
-                    col = col.child(div().text_sm().text_color(cx.theme().danger).child(format!("Could not apply: {error}")));
+                    col = col.child(self.motion.row(div().text_sm().text_color(cx.theme().danger).child(format!("Could not apply: {error}"))));
                 }
                 col.into_any_element()
             }
-            TileStatus::Failed(error) => div()
+            TileStatus::Failed(error) => self.motion.row(div()
                 .text_sm()
                 .text_color(cx.theme().danger)
-                .child(format!("Could not read this device: {error}"))
-                .into_any_element(),
-            _ => div().text_sm().text_color(muted).child("Connecting…").into_any_element(),
+                .child(format!("Could not read this device: {error}"))),
+            _ => self.motion.row(div().text_sm().text_color(muted).child("Connecting…")),
         };
 
         let firmware = match &tile.status {
@@ -408,7 +408,7 @@ impl AppView {
             }
             _ => None,
         };
-        let sidebar = if self.sidebar_collapsed { SIDEBAR_COLLAPSED_W } else { SIDEBAR_W };
+        let sidebar = self.sidebar_width();
         let available = (view_width - sidebar - 48.).min(1080.);
 
         let mut tab_bar = segmented(cx);
@@ -430,7 +430,7 @@ impl AppView {
             _ => Default::default(),
         };
         // The key pages take the whole width; the picture makes way for them.
-        let wide = tile.keyboard && (matches!(self.devices.tab, DeviceTab::Actuation | DeviceTab::Keys) || (self.devices.tab == DeviceTab::Lighting && features.lighting));
+        let wide = tile.keyboard && (matches!(selected_tab, DeviceTab::Actuation | DeviceTab::Keys) || (selected_tab == DeviceTab::Lighting && features.lighting));
         let tabs: Vec<DeviceTab> = [
             (DeviceTab::Overview, !profile_mode),
             // A keyboard's polling rate is on its Overview.
@@ -451,7 +451,7 @@ impl AppView {
             tab_bar = tab_bar.child(self.chip(
                 format!("tab-{}", tab.label()),
                 if tile.keyboard && tab == DeviceTab::Buttons { "Macros".to_string() } else { tab.label().to_string() },
-                self.devices.tab == tab,
+                selected_tab == tab,
                 cx,
                 move |this, cx| {
                     this.devices.tab = tab;
@@ -506,7 +506,7 @@ impl AppView {
                             .child(div().text_xs().text_color(muted).child("Firmware"))
                             .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(fg).child(version)),
                     ));
-            columns = columns.child(image_panel);
+            columns = columns.child(self.motion.anchor(image_panel));
         }
 
         let pad_bottom = !profile_mode && !staged.is_empty();
@@ -520,8 +520,8 @@ impl AppView {
             .flex_1()
             .min_h_0()
             .gap_4()
-            .child(navigation)
-            .child(divider(cx))
+            .child(self.motion.anchor(navigation))
+            .child(self.motion.anchor(divider(cx)))
             .child(columns.child(controls))
             .into_any_element()
     }

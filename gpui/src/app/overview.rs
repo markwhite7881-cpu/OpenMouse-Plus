@@ -41,14 +41,11 @@ fn tile_status(tile: &Tile, cx: &App) -> Div {
 }
 
 impl AppView {
-    pub(super) fn render_overview(&self, view_width: f32, view_height: f32, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_overview(&self, view_width: f32, cx: &mut Context<Self>) -> AnyElement {
         let devices = &self.devices;
-        if let Some(tile) = devices.open.as_ref().and_then(|key| devices.tiles.iter().find(|t| &t.key == key)) {
-            return self.render_device_page(tile, view_width, view_height, cx);
-        }
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
-        let sidebar = if self.sidebar_collapsed { SIDEBAR_COLLAPSED_W } else { SIDEBAR_W };
+        let sidebar = self.sidebar_width();
         let inner_width = (view_width - sidebar - 48.).clamp(230., 1080.);
         let scan = Button::new("overview-scan")
             .compact()
@@ -75,13 +72,13 @@ impl AppView {
             )
             .child(scan);
 
-        let mut page = div().flex().flex_col().w_full().max_w(px(1080.)).gap_5().child(header);
+        let mut page = div().flex().flex_col().w_full().max_w(px(1080.)).gap_5().child(self.motion.row(header));
         if !self.hid_blocked.is_empty() {
-            page = page.child(self.render_udev_card(cx));
+            page = page.child(self.motion.row(self.render_udev_card(cx)));
         }
         if let Some(error) = &devices.error {
-            page = page.child(
-                panel(cx).child(div().text_sm().text_color(cx.theme().danger).child(format!("Could not scan for devices: {error}"))),
+            page = page.child(self.motion.row(
+                panel(cx).child(div().text_sm().text_color(cx.theme().danger).child(format!("Could not scan for devices: {error}")))),
             );
         }
 
@@ -94,7 +91,7 @@ impl AppView {
             .or(selected)
             .or_else(|| devices.tiles.first());
         if let Some(tile) = featured {
-            page = page.child(self.featured_device(tile, inner_width, cx));
+            page = page.child(self.motion.row(self.featured_device(tile, inner_width, cx)));
             if devices.tiles.len() > 1 {
                 let mut list = panel(cx).p_0().gap_0().overflow_hidden();
                 for (index, other) in devices.tiles.iter().filter(|other| other.key != tile.key).enumerate() {
@@ -103,10 +100,10 @@ impl AppView {
                     }
                     list = list.child(self.library_row(other, cx));
                 }
-                page = page.child(
+                page = page.child(self.motion.row(
                     div().flex().flex_col().gap_2()
                         .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Other devices"))
-                        .child(list),
+                        .child(list)),
                 );
             }
         } else {
@@ -126,7 +123,7 @@ impl AppView {
                         )),
                 )
                 .child(self.library_art(None, side, cx));
-            page = page.child(empty);
+            page = page.child(self.motion.row(empty));
         }
 
         let saved = self.games.iter().filter(|game| self.profiles.has_any(&game.id)).count();
@@ -163,7 +160,7 @@ impl AppView {
                     this.open_profile(&id, cx);
                 })));
         }
-        page = page.child(self.motion.reveal(profiles, 2));
+        page = page.child(self.motion.row(profiles));
 
         div().size_full().overflow_y_scrollbar().child(
             div().w_full().flex().justify_center().px_6().py_6().child(page),

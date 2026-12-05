@@ -104,10 +104,10 @@ fn fixture(cx: &mut Context<AppView>) -> AppView {
     app
 }
 
-fn first_frame(capture: &crate::turnscale_wgc::WindowCapture) -> Result<RgbaImage> {
+fn first_frame(capture: &crate::turnscale_wgc::WindowCapture) -> Result<(i64, RgbaImage)> {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        if let Some(frame) = capture.review_frame()? {
+        if let Some((stamp, frame)) = capture.review_sample()? {
             ensure!(
                 frame.width() >= 720 && frame.height() >= 450,
                 "unexpected window size {:?}",
@@ -119,7 +119,7 @@ fn first_frame(capture: &crate::turnscale_wgc::WindowCapture) -> Result<RgbaImag
                 .step_by(29)
                 .fold((255u8, 0u8), |(lo, hi), p| (lo.min(p[0]), hi.max(p[0])));
             if hi.saturating_sub(lo) > 60 {
-                return Ok(frame);
+                return Ok((stamp, frame));
             }
         }
         ensure!(Instant::now() < deadline, "no painted frame from the fixture window");
@@ -132,7 +132,7 @@ async fn still(hwnd: usize, path: PathBuf, cx: &AsyncApp) -> Result<()> {
     cx.background_executor()
         .spawn(async move {
             let capture = crate::turnscale_wgc::WindowCapture::new(hwnd).map_err(|e| anyhow!(e))?;
-            first_frame(&capture)?
+            first_frame(&capture)?.1
                 .save(&path)
                 .with_context(|| format!("save {}", path.display()))
         })
@@ -152,7 +152,7 @@ async fn motion_frames(
     let (start, go) = std::sync::mpsc::channel();
     let worker = cx.background_executor().spawn(async move {
         let capture = crate::turnscale_wgc::WindowCapture::new(hwnd).map_err(|e| anyhow!(e))?;
-        let mut latest = first_frame(&capture)?;
+        let mut latest = first_frame(&capture)?.1;
         let mut frames = vec![latest.clone()];
         let _ = ready.send(());
         go.recv_timeout(Duration::from_secs(5))?;
@@ -180,6 +180,92 @@ async fn motion_frames(
     }
     start_motion(cx);
     start.send(())?;
+    worker.await
+}
+
+/// Record only distinct WGC presentations and their compositor timestamps. The
+/// fixed-rate GIF fixture duplicates frames, so its loop counter cannot time a spring.
+async fn selection_trace(
+    hwnd: usize,
+    view: &Entity<AppView>,
+    from: Page,
+    to: Page,
+    out: PathBuf,
+    scale: f32,
+    cx: &mut AsyncApp,
+) -> Result<()> {
+    use crate::turnscale_wgc::WindowCapture;
+    view.update(cx, |app, cx| app.set_page(from, cx));
+    futures_timer::Delay::new(Duration::from_millis(800)).await;
+    let (ready, armed) = oneshot::channel();
+    let (stamp, command) = std::sync::mpsc::channel();
+    let worker = cx.background_executor().spawn(async move {
+        let capture = WindowCapture::new(hwnd).map_err(|e| anyhow!(e))?;
+        let (settled_stamp, settled) = first_frame(&capture)?;
+        ready.send(()).ok();
+        let origin: i64 = command.recv_timeout(Duration::from_secs(4))?;
+        let deadline = Instant::now() + Duration::from_millis(850);
+        let mut last_stamp = 0;
+        let mut rows = Vec::new();
+        let x = (184. * scale) as u32;
+        let record = |image: &RgbaImage, stamp: i64| {
+            // This column is inside the selection and clear of text in both rails.
+            let mut longest = (0u32, 0u32);
+            let mut start = None;
+            for y in (50. * scale) as u32..image.height() {
+                let bright = image.get_pixel(x, y)[0] > 180;
+                if bright {
+                    start.get_or_insert(y);
+                } else if let Some(first) = start.take() {
+                    if y - first > longest.1 - longest.0 {
+                        longest = (first, y);
+                    }
+                }
+            }
+            let rail =
+                image::imageops::crop_imm(image, 0, 0, (220. * scale) as u32, image.height())
+                    .to_image();
+            let snippet = image::imageops::crop_imm(
+                image,
+                (220. * scale) as u32,
+                (30. * scale) as u32,
+                (222. * scale) as u32,
+                (200. * scale) as u32,
+            )
+            .to_image();
+            (stamp, longest, snippet, rail)
+        };
+        rows.push(record(&settled, settled_stamp));
+        while Instant::now() < deadline {
+            if let Some((ts, image)) = capture.review_sample()? {
+                if ts >= origin && ts > last_stamp {
+                    rows.push(record(&image, ts));
+                    last_stamp = ts;
+                }
+            } else {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        ensure!(rows.len() > 5, "too few actual compositor presentations");
+        std::fs::create_dir_all(&out)?;
+        let mut csv = String::from("frame,ms,top_px,bottom_px,scale\n");
+        for (i, (ts, (top, bottom), image, rail)) in rows.into_iter().enumerate() {
+            csv.push_str(&format!(
+                "{i},{:.3},{top},{bottom},{scale}\n",
+                (ts - origin) as f64 / 10_000.
+            ));
+            image.save(out.join(format!("frame-{i:03}.png")))?;
+            rail.save(out.join(format!("rail-{i:03}.png")))?;
+        }
+        std::fs::write(out.join("frames.csv"), csv)?;
+        Ok::<(), anyhow::Error>(())
+    });
+    if armed.await.is_err() {
+        return worker.await;
+    }
+    let origin = WindowCapture::review_clock()?;
+    view.update(cx, |app, cx| app.set_page(to, cx));
+    stamp.send(origin)?;
     worker.await
 }
 
@@ -275,6 +361,83 @@ async fn review(hwnd: usize, handle: AnyWindowHandle, view: Entity<AppView>, out
         });
     })?;
     still(hwnd, out.join("compact-profile.png"), cx).await?;
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |app, cx| {
+            app.devices.open = None;
+            app.profile_editor = None;
+            app.settings.theme = ThemeChoice::Dark;
+            app.set_page(Page::Overview, cx);
+        });
+        crate::theme::apply_choice(ThemeChoice::Dark, None, 100., 1., None, Some(window), cx);
+    })?;
+    let scale = cx.update_window(handle, |_, window, _| window.scale_factor())?;
+    selection_trace(
+        hwnd,
+        &view,
+        Page::Overview,
+        Page::Games,
+        out.join("trace-down"),
+        scale,
+        cx,
+    )
+    .await?;
+    selection_trace(
+        hwnd,
+        &view,
+        Page::Settings,
+        Page::Games,
+        out.join("trace-up"),
+        scale,
+        cx,
+    )
+    .await?;
+    view.update(cx, |app, cx| app.show_toast("Settings saved.", false, cx));
+    futures_timer::Delay::new(Duration::from_millis(350)).await;
+    motion_frames(hwnd, out.join("toast-replacement"), 10, cx, |cx| {
+        view.update(cx, |app, cx| app.show_toast("Profile ready.", false, cx));
+    })
+    .await?;
+    view.update(cx, |app, cx| app.ask_before_removing_game(PRACTICE, cx));
+    futures_timer::Delay::new(Duration::from_millis(350)).await;
+    motion_frames(hwnd, out.join("cancel-confirmation"), 9, cx, |cx| {
+        view.update(cx, |app, cx| app.answer_confirm(false, cx));
+    })
+    .await?;
+    motion_frames(hwnd, out.join("open-game-picker"), 9, cx, |cx| {
+        view.update(cx, |app, cx| app.open_fixture_picker(cx));
+    })
+    .await?;
+    motion_frames(hwnd, out.join("dismiss-game-picker"), 9, cx, |cx| {
+        view.update(cx, |app, cx| {
+            assert!(app.close_app_picker(cx));
+            assert!(!app.close_app_picker(cx));
+        });
+    })
+    .await?;
+    ensure!(view.read_with(cx, |app, _| app.app_picker.is_none()),
+        "dismissed game picker retained its modal layer");
+    // Switch back while the first page is still entering. The selection keeps
+    // sliding, but a second content cascade would flash the old destination.
+    view.update(cx, |app, cx| app.set_page(Page::Settings, cx));
+    futures_timer::Delay::new(Duration::from_millis(90)).await;
+    view.update(cx, |app, cx| app.set_page(Page::Games, cx));
+    futures_timer::Delay::new(Duration::from_millis(75)).await;
+    ensure!(
+        view.read_with(cx, |app, _| app.page == Page::Games
+            && app.motion.visible_rows().is_none()),
+        "rapid navigation restarted a second page cascade"
+    );
+    futures_timer::Delay::new(Duration::from_millis(500)).await;
+    motion_frames(hwnd, out.join("sidebar-collapse"), 10, cx, |cx| {
+        view.update(cx, |app, cx| app.toggle_sidebar(cx));
+    })
+    .await?;
+    ensure!(
+        view.read_with(cx, |app, _| app.sidebar_collapsed),
+        "sidebar did not collapse"
+    );
+    view.update(cx, |app, cx| app.toggle_sidebar(cx));
+    futures_timer::Delay::new(Duration::from_millis(450)).await;
     let frame = cx.update_window(handle, |_, window, cx| {
         cx.set_reduce_motion(true);
         view.update(cx, |app, cx| {
@@ -284,7 +447,8 @@ async fn review(hwnd: usize, handle: AnyWindowHandle, view: Entity<AppView>, out
         })
     })?;
     ensure!(
-        frame.opacity == 1. && frame.offset == 0. && frame.outgoing.is_none(),
+        frame.outgoing.is_none()
+            && view.read_with(cx, |app, _| app.motion.visible_rows().is_none()),
         "reduced motion must reach the destination immediately"
     );
     still(hwnd, out.join("reduced-motion.png"), cx).await?;

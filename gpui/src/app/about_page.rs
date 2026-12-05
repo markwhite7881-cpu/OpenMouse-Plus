@@ -384,10 +384,10 @@ impl AppView {
                     .flex()
                     .flex_col()
                     .gap_5()
-                    .child(hero)
+                    .child(self.motion.row(hero))
                     .children(
-                        [sponsors_card, contributors_card, stack_card].into_iter().enumerate()
-                            .map(|(order, card)| self.motion.reveal(card, order)),
+                        [sponsors_card, contributors_card, stack_card].into_iter()
+                            .map(|card| self.motion.row(card)),
                     ),
             )
             .into_any_element()

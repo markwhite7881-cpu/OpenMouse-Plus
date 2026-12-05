@@ -94,21 +94,18 @@ impl RenderOnce for ProtocolCard {
                         })
                     }),
             );
-        let mut list = h_flex().flex_wrap().gap_2().pt_3();
-        if open {
-            for &family in families {
-                list = list.child(
-                    div()
-                        .min_w(px(196.))
-                        .flex_1()
-                        .px_2()
-                        .py_1()
-                        .text_sm()
-                        .child(family),
-                );
-            }
-        }
-        panel(cx).child(Collapsible::new().open(open).child(title).content(list))
+        // Keep the read-only labels measurable while closing. The spring can
+        // reverse from the exact displayed height, including after a resize.
+        let list = h_flex().flex_wrap().gap_2().pt_3().children(families.iter().map(|&family| {
+            div().min_w(px(196.)).flex_1().px_2().py_1().text_sm().child(family)
+        }));
+        panel(cx).child(
+            Collapsible::new()
+                .motion_id((ElementId::from(self.id), "protocol-list"))
+                .open(open)
+                .child(title)
+                .content(list),
+        )
     }
 }
 
@@ -195,10 +192,10 @@ impl AppView {
             );
         }
         let catalog = div().flex().flex_col().gap_3()
-            .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child("Bundled protocols"))
-            .child(div().text_sm().text_color(muted).child("These families come from the installed drivers. Available controls depend on the model and firmware."))
-            .child(ProtocolCard { id: "support-mice", title: "Mouse protocol", protocol: &MICE })
-            .child(ProtocolCard { id: "support-keyboards", title: "Keyboard protocol", protocol: &KEYBOARDS });
+            .child(self.motion.row(div().text_base().font_weight(FontWeight::SEMIBOLD).child("Bundled protocols")))
+            .child(self.motion.row(div().text_sm().text_color(muted).child("These families come from the installed drivers. Available controls depend on the model and firmware.")))
+            .child(self.motion.row(ProtocolCard { id: "support-mice", title: "Mouse protocol", protocol: &MICE }))
+            .child(self.motion.row(ProtocolCard { id: "support-keyboards", title: "Keyboard protocol", protocol: &KEYBOARDS }));
         div()
             .id("support-scroll")
             .size_full()
@@ -211,13 +208,13 @@ impl AppView {
                     .flex()
                     .flex_col()
                     .gap_5()
-                    .child(super::settings_page::page_heading(
+                    .child(self.motion.row(super::settings_page::page_heading(
                         "Hardware support",
                         "Check detected devices and browse driver coverage.",
                         cx,
-                    ))
-                    .child(self.motion.reveal(detected, 0))
-                    .child(self.motion.reveal(catalog, 1)),
+                    )))
+                    .child(self.motion.row(detected))
+                    .child(catalog),
             )
             .into_any_element()
     }
