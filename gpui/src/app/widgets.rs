@@ -45,7 +45,34 @@ pub(super) fn panel(cx: &App) -> Div {
         .rounded(px(12.))
         .border_1()
         .border_color(cx.theme().border)
-        .bg(cx.theme().group_box)
+        .bg(panel_surface(cx.theme().group_box, cx.theme().background.a, 0.82))
+}
+
+/// Reveal the backdrop as the window tint drops, while respecting a theme's own alpha.
+pub(super) fn panel_surface(color: Hsla, window_opacity: f32, minimum_alpha: f32) -> Hsla {
+    let minimum_window_opacity = MIN_OPACITY / 100.0;
+    let transparency = ((1.0 - window_opacity) / (1.0 - minimum_window_opacity)).clamp(0.0, 1.0);
+    let alpha = 1.0 - transparency * (1.0 - minimum_alpha);
+    Hsla { a: color.a.min(alpha), ..color }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn translucent_windows_reveal_the_backdrop_through_cards() {
+        let color = hsla(0.13, 0.2, 0.3, 1.0);
+        for minimum_alpha in [0.45, 0.82] {
+            assert_eq!(panel_surface(color, 1.0, minimum_alpha), color);
+            let lowest = panel_surface(color, 0.4, minimum_alpha);
+            assert!((lowest.a - minimum_alpha).abs() < 0.0001, "{lowest:?}");
+            let middle = panel_surface(color, 0.7, minimum_alpha);
+            assert!(lowest.a < middle.a && middle.a < color.a);
+            let custom = Hsla { a: 0.25, ..color };
+            assert_eq!(panel_surface(custom, 0.4, minimum_alpha), custom);
+        }
+    }
 }
 
 impl AppView {

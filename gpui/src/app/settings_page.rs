@@ -20,7 +20,11 @@ pub(super) fn page_heading(title: &'static str, description: &'static str, cx: &
 
 /// The bordered surface that holds one section's settings.
 pub(super) fn settings_card(cx: &App) -> Div {
-    panel(cx).px_4().py_3().gap_2()
+    panel(cx).bg(settings_surface(cx)).px_4().py_3().gap_2()
+}
+
+fn settings_surface(cx: &App) -> Hsla {
+    panel_surface(cx.theme().group_box, cx.theme().background.a, 0.45)
 }
 
 /// A section heading and its grouped preference rows.
@@ -70,7 +74,7 @@ impl AppView {
     fn motion_card(&self, cx: &App) -> Div {
         if self.motion.visible_rows().is_none() { return settings_card(cx); }
         let surface = div().absolute().inset_0().rounded(px(12.)).border_1()
-            .border_color(cx.theme().border).bg(cx.theme().group_box);
+            .border_color(cx.theme().border).bg(settings_surface(cx));
         div().relative().flex().flex_col().px_4().py_3().gap_2().border_1()
             .border_color(transparent_black()).child(self.motion.decoration(surface))
     }

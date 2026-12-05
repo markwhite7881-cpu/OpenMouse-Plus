@@ -997,7 +997,9 @@ impl Render for AppView {
                 .opacity(pose.opacity).child(body)
         });
         let toast = self.render_toast(window, cx);
-        let ascii = (self.settings.theme == ThemeChoice::Dynamic || self.settings.custom_theme.is_some())
+        let ascii = (self.marketplace_preview.is_some()
+            || self.settings.custom_theme.is_some()
+            || self.settings.theme == ThemeChoice::Dynamic)
             .then(|| self.render_ascii_background(window, cx));
         let removal_dust = self.removal_dust.overlay(self.page == Page::Games && self.profile_editor.is_none(), window, cx);
         let crash_notice = self.render_crash_notice(cx);

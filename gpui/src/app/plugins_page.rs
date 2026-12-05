@@ -487,7 +487,7 @@ impl AppView {
         let accent = cx.theme().primary;
         let border = cx.theme().border;
         let danger = cx.theme().danger;
-        let surface = cx.theme().group_box;
+        let surface = panel_surface(cx.theme().group_box, cx.theme().background.a, 0.82);
 
         // Mini-app preview banner rendered directly from the theme's 5 swatches:
         // [bg, sidebar, muted/card, accent, fg]

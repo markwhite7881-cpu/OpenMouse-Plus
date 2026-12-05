@@ -81,6 +81,10 @@ fn section_intro(title: &'static str, caption: impl Into<SharedString>, cx: &App
         .child(div().text_xs().text_color(cx.theme().muted_foreground).child(caption.into()))
 }
 
+pub(super) fn games_with_profiles_label(count: usize) -> String {
+    if count == 1 { "1 game with a profile".into() } else { format!("{count} games with profiles") }
+}
+
 impl AppView {
     pub(super) fn render_games(&self, view_width: f32, cx: &mut Context<Self>) -> AnyElement {
         let (installed, catalog): (Vec<_>, Vec<_>) =
@@ -94,8 +98,7 @@ impl AppView {
         let muted = cx.theme().muted_foreground;
         let running = self.games.iter().filter(|game| game.running).count();
         let profiles = self.games.iter().filter(|game| self.profiles.has_any(&game.id)).count();
-        let profile_count = if profiles == 1 { "1 game with a profile".into() }
-            else { format!("{profiles} games with profiles") };
+        let profile_count = games_with_profiles_label(profiles);
         let header = h_flex()
             .justify_between()
             .items_center()

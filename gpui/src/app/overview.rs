@@ -24,6 +24,15 @@ fn tile_action(tile: &Tile) -> &'static str {
     }
 }
 
+fn connection_error(error: &str) -> String {
+    let lower = error.to_ascii_lowercase();
+    if lower.contains("asleep") || lower.contains("out of range") {
+        format!("{error} · Wake the device and retry.")
+    } else {
+        error.to_string()
+    }
+}
+
 fn tile_status(tile: &Tile, cx: &App) -> Div {
     let (label, dot) = match &tile.status {
         TileStatus::Connected(_) => ("Connected", cx.theme().primary),
@@ -130,7 +139,7 @@ impl AppView {
         let detail = match (saved, self.settings.turnscale_reference_cm) {
             (0, None) => "Choose a game to match its sensitivity.".to_owned(),
             (n, distance) => {
-                let count = format!("{n} saved {}", if n == 1 { "profile" } else { "profiles" });
+                let count = games_page::games_with_profiles_label(n);
                 distance.map_or(count.clone(), |cm| format!("{count} · Reference {cm:.2} cm/360°"))
             }
         };
@@ -214,7 +223,7 @@ impl AppView {
                     .child(div().text_sm().text_color(muted).child(tile_kind(tile))),
             );
         if let TileStatus::Failed(error) = &tile.status {
-            summary = summary.child(div().text_sm().text_color(cx.theme().danger).child(error.clone()));
+            summary = summary.child(div().text_sm().text_color(cx.theme().danger).child(connection_error(error)));
         }
         summary = summary.child(h_flex().child(configure));
 
@@ -234,20 +243,21 @@ impl AppView {
             );
         if let TileStatus::Connected(r) = &tile.status {
             let mut stats = Vec::new();
+            let value = |text: String| div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(text);
             if let Some(dpi) = r.dpi.filter(|dpi| *dpi > 0.) {
-                stats.push(("Sensitivity", format!("{dpi:.0} DPI")));
+                stats.push(("Sensitivity", value(format!("{dpi:.0} DPI"))));
             }
             if r.polling_read_only && r.polling_rates.is_empty() {
-                stats.push(("Polling rate", "Perfect Polling".to_string()));
+                stats.push(("Polling rate", value("Perfect Polling".to_string())));
             } else if let Some(rate) = r.polling_hz {
-                stats.push(("Polling rate", format!("{rate:.0} Hz")));
+                stats.push(("Polling rate", value(format!("{rate:.0} Hz"))));
             }
             if let Some(percent) = r.battery {
                 let label = if r.charging { "Battery · charging" } else { "Battery" };
-                stats.push((label, format!("{percent:.0}%")));
+                stats.push((label, status_icons::battery(percent, r.charging, cx).self_start()));
             }
             if let Some(link) = &r.connection {
-                stats.push(("Connection", link.clone()));
+                stats.push(("Connection", value(link.clone())));
             }
             if !stats.is_empty() {
                 let mut strip = h_flex().w_full().items_start().px_2().py_4();
@@ -256,7 +266,7 @@ impl AppView {
                         div().flex().flex_col().min_w_0().flex_1().px_4().gap_1()
                             .when(i > 0, |metric| metric.border_l_1().border_color(cx.theme().border))
                             .child(div().text_xs().text_color(muted).child(label))
-                            .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(value)),
+                            .child(value),
                     );
                 }
                 hero = hero.child(div().px_6().child(divider(cx))).child(strip);
@@ -270,23 +280,25 @@ impl AppView {
         let muted = cx.theme().muted_foreground;
         let key = tile.key.clone();
         let button_key = key.clone();
-        let kind = tile_kind(tile);
+        let subtitle = h_flex().gap_1p5().flex_wrap().text_xs().text_color(muted).child(tile_kind(tile));
         let subtitle = match &tile.status {
             TileStatus::Connected(r) => {
-                let mut parts = vec![kind];
-                parts.extend(r.connection.iter().cloned());
+                let mut row = subtitle;
+                if let Some(link) = &r.connection {
+                    row = row.child(format!("· {link}"));
+                }
                 if let Some(battery) = r.battery {
-                    let charging = if r.charging { ", charging" } else { "" };
-                    parts.push(format!("{battery:.0}%{charging}"));
+                    row = row.child(status_icons::battery(battery, r.charging, cx))
+                        .when(r.charging, |row| row.child("charging"));
                 }
                 if let Some(rate) = r.polling_hz {
-                    parts.push(format!("{rate:.0} Hz"));
+                    row = row.child(format!("· {rate:.0} Hz"));
                 }
-                parts.join(" · ")
+                row
             }
-            TileStatus::Connecting => format!("{kind} · Connecting…"),
-            TileStatus::Failed(error) => format!("{kind} · {error}"),
-            TileStatus::Idle => kind,
+            TileStatus::Connecting => subtitle.child("· Connecting…"),
+            TileStatus::Failed(error) => subtitle.child(format!("· {}", connection_error(error))),
+            TileStatus::Idle => subtitle,
         };
         h_flex()
             .id(SharedString::from(format!("tile-{key}")))
@@ -299,7 +311,7 @@ impl AppView {
             .child(
                 div().flex().flex_col().min_w_0().flex_1().gap_1()
                     .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(tile_name(tile).to_string()))
-                    .child(div().text_xs().text_color(muted).child(subtitle)),
+                    .child(subtitle),
             )
             .child(
                 Button::new(SharedString::from(format!("tile-action-{key}")))
