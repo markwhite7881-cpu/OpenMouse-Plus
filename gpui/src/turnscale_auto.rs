@@ -1,8 +1,10 @@
 //! Estimate a game's effective horizontal gain at its existing settings.
 //! Measurements use separate movements. Retain only scalar estimates, in memory.
+use crate::turnscale_capture::CaptureStatus;
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub(crate) const REQUIRED: usize = 7;
 const HISTORY: usize = 10;
@@ -13,6 +15,7 @@ struct Observation {
     gain: f64,
     counts: i64,
     speed: f64,
+    is_pan: bool,
 }
 
 #[derive(Default)]
@@ -21,7 +24,13 @@ struct Consensus {
 }
 
 impl Consensus {
-    fn add(&mut self, angle: f64, counts: i64, duration: Duration) -> (usize, Option<f64>) {
+    fn add(
+        &mut self,
+        angle: f64,
+        counts: i64,
+        duration: Duration,
+        is_pan: bool,
+    ) -> (usize, Option<f64>) {
         let speed = counts.unsigned_abs() as f64 / duration.as_secs_f64();
         if !angle.is_finite()
             || !(2.5..=32.).contains(&angle.abs())
@@ -37,6 +46,7 @@ impl Consensus {
             gain: angle / counts as f64,
             counts,
             speed,
+            is_pan,
         });
         self.consistent()
     }
@@ -69,6 +79,15 @@ impl Consensus {
         if right < 2 || n - right < 2 {
             return (n, None);
         }
+        // Distinct WGC intervals can share a timing bias if the game renders
+        // slower than the compositor. Confirm the gain with an independent
+        // turn whose start and end are bracketed by quiet input.
+        if !matching
+            .iter()
+            .any(|m| !m.is_pan && (m.gain / middle - 1.).abs() <= 0.03)
+        {
+            return (n, None);
+        }
         let mut speeds: Vec<_> = matching.iter().map(|m| m.speed).collect();
         speeds.sort_by(f64::total_cmp);
         // Two samples at either end guard against a single unusual timestamp.
@@ -79,45 +98,204 @@ impl Consensus {
     }
 }
 
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Progress {
+    capture: CaptureStatus,
+    saw_window: bool,
+    rotations: u32,
+    consistent: usize,
+}
+
+impl Progress {
+    pub(crate) fn summary(self) -> String {
+        let window = if self.capture.window {
+            "in focus"
+        } else if self.saw_window {
+            "seen earlier"
+        } else {
+            "waiting"
+        };
+        let mouse = if self.capture.mouse {
+            "seen"
+        } else {
+            "waiting"
+        };
+        format!(
+            "Game window {window} · selected mouse {mouse} · {} frames · {} turn pairs · {} estimated rotations · {}/{} consistent",
+            self.capture.frames, self.capture.pairs, self.rotations, self.consistent.min(REQUIRED), REQUIRED
+        )
+    }
+
+    pub(crate) fn guidance(self) -> &'static str {
+        if !self.saw_window {
+            "Bring the game to the foreground. If the window still shows as waiting, check the executable selected in Games."
+        } else if !self.capture.mouse {
+            "Move the selected mouse in the game. Check that this profile uses the mouse you are playing with."
+        } else if self.capture.frames == 0 {
+            "No game frames yet. Keep the game visible and try borderless or windowed mode."
+        } else if self.capture.pairs == 0 {
+            "Stand still at hip fire and make short horizontal turns with the mouse buttons released. If none register, pause briefly between turns."
+        } else if self.rotations == 0 {
+            "Face a detailed, stationary scene in the game. Make a small horizontal turn so the same scenery stays visible."
+        } else if self.consistent >= REQUIRED {
+            "To confirm the result, make a short horizontal turn with a brief stop before and after it. Try both directions at different speeds."
+        } else {
+            "Repeat short left and right turns at different speeds. Stay at hip fire and keep the sensitivity and DPI fixed."
+        }
+    }
+
+    fn timeout(self) -> String {
+        format!("Measurement timed out. {}", self.guidance())
+    }
+}
+
 pub(crate) fn learn(
     executables: &[String],
     device: &str,
     cancel: &AtomicBool,
-    mut progress: impl FnMut(usize),
+    mut progress: impl FnMut(Progress),
 ) -> Result<f64, String> {
     let mut consensus = Consensus::default();
     let mut result = None;
-    let mut shown = 0;
-    crate::turnscale_capture::observe(
+    let measured = Cell::new((0_u32, 0_usize));
+    let mut latest = Progress::default();
+    let mut shown = Progress::default();
+    let mut last_update = Instant::now();
+    let observed = crate::turnscale_capture::observe(
         executables,
         device,
         cancel,
-        |before, after, dx, elapsed| {
+        |capture| {
+            latest.capture = capture;
+            latest.saw_window |= capture.window;
+            (latest.rotations, latest.consistent) = measured.get();
+            if latest != shown
+                && (latest.capture.window != shown.capture.window
+                    || latest.capture.mouse != shown.capture.mouse
+                    || latest.rotations != shown.rotations
+                    || last_update.elapsed() >= Duration::from_millis(500))
+            {
+                progress(latest);
+                shown = latest;
+                last_update = Instant::now();
+            }
+        },
+        |before, after, dx, elapsed, is_pan| {
             if cancel.load(Ordering::Acquire) {
                 return true;
             }
             if let Some(degrees) = crate::turnscale_vision::rotation(before, after) {
-                let (count, gain) = consensus.add(degrees, dx, elapsed);
-                if count != shown {
-                    shown = count;
-                    progress(count.min(REQUIRED));
-                }
+                let (count, gain) = consensus.add(degrees, dx, elapsed, is_pan);
+                measured.set((measured.get().0.saturating_add(1), count));
                 result = gain;
             }
             result.is_some()
         },
-    )?;
+    );
+    (latest.rotations, latest.consistent) = measured.get();
+    if latest != shown {
+        progress(latest);
+    }
     if cancel.load(Ordering::Acquire) {
         return Err("Auto-match cancelled.".into());
     }
-    result
-        .ok_or_else(|| "No consistent camera response was found. Your DPI profile was kept.".into())
+    observed?;
+    result.ok_or_else(|| latest.timeout())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Consensus, Duration, REQUIRED};
+    use super::{CaptureStatus, Consensus, Duration, Progress, REQUIRED};
     const COUNTS: [i64; REQUIRED] = [80, -123, 91, -98, 72, 108, -67];
+
+    #[test]
+    fn motion_does_not_accept_a_gain_aliased_by_render_cadence() {
+        // A 20 FPS camera covers 100 or 150 ms of real motion in a
+        // 120 ms capture interval. Only the longer turns clear the angular
+        // threshold at both speeds. A single baseline gives a false +25%.
+        let mut consensus = Consensus::default();
+        for speed in [1000_i64, -1400].into_iter().cycle().take(16) {
+            for rendered_ms in [100, 150] {
+                let angle = 0.017 * speed as f64 * rendered_ms as f64 / 1000.;
+                let (_, gain) =
+                    consensus.add(angle, speed * 120 / 1000, Duration::from_millis(120), true);
+                assert!(gain.is_none(), "accepted aliased gain {gain:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn two_aliased_intervals_cannot_confirm_each_other() {
+        let mut consensus = Consensus::default();
+        // At 20 FPS, camera intervals of 150 and 250 ms are both 13.6%
+        // longer than the corresponding 132 and 220 ms compositor windows.
+        for (i, speed) in [1000_i64, -1500, 1500, -1000]
+            .into_iter()
+            .cycle()
+            .take(12)
+            .enumerate()
+        {
+            let (read_ms, game_ms) = if i % 2 == 0 { (132, 150) } else { (220, 250) };
+            let angle = speed as f64 * game_ms as f64 * 0.017 / 1000.;
+            let dx = speed * read_ms / 1000;
+            let (_, gain) = consensus.add(angle, dx, Duration::from_millis(read_ms as u64), true);
+            assert!(gain.is_none(), "accepted biased gain {gain:?}");
+        }
+    }
+
+    #[test]
+    fn a_single_independent_settled_turn_can_confirm_the_pans() {
+        for settled_gain in [0.050, 0.040] {
+            let mut consensus = Consensus::default();
+            for (i, speed) in [1000_i64, -1550, 1550, -1000]
+                .into_iter()
+                .cycle()
+                .take(12)
+                .enumerate()
+            {
+                let ms = if i % 2 == 0 { 120 } else { 220 };
+                let dx = speed * ms / 1000;
+                let (_, gain) = consensus.add(
+                    dx as f64 * 0.050,
+                    dx,
+                    Duration::from_millis(ms as u64),
+                    true,
+                );
+                assert!(gain.is_none());
+            }
+            let (_, gain) =
+                consensus.add(100. * settled_gain, 100, Duration::from_millis(160), false);
+            if settled_gain == 0.050 {
+                assert!((gain.unwrap() - settled_gain).abs() < 1e-10);
+            } else {
+                assert!(gain.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn timeout_identifies_the_first_missing_observation() {
+        let mut progress = Progress::default();
+        assert!(progress.timeout().contains("executable selected"));
+        progress.saw_window = true;
+        progress.capture = CaptureStatus {
+            window: true,
+            ..Default::default()
+        };
+        assert!(progress.timeout().contains("Move the selected mouse"));
+        progress.capture.mouse = true;
+        assert!(progress.timeout().contains("borderless"));
+        progress.capture.frames = 45;
+        assert!(progress.timeout().contains("horizontal turns"));
+        progress.capture.pairs = 5;
+        assert!(progress.timeout().contains("detailed, stationary scene"));
+        progress.rotations = 2;
+        progress.consistent = 1;
+        assert!(progress.timeout().contains("different speeds"));
+        progress.capture.window = false;
+        assert_eq!(progress.summary(), "Game window seen earlier · selected mouse seen · 45 frames · 5 turn pairs · 2 estimated rotations · 1/7 consistent");
+        assert!(progress.timeout().contains("different speeds"));
+    }
 
     #[test]
     fn independent_turns_recover_gain_in_either_mouse_orientation() {
@@ -128,6 +306,7 @@ mod tests {
                     sign * dx as f64 * 0.06,
                     dx,
                     Duration::from_millis(60 + 24 * i as u64),
+                    false,
                 );
                 if i + 1 == REQUIRED {
                     assert!((gain.unwrap() - 0.06).abs() < 1e-9);
@@ -151,7 +330,7 @@ mod tests {
                     70 + (i % 2) as u64 * 80
                 };
                 assert!(s
-                    .add(dx as f64 * gain, dx, Duration::from_millis(duration))
+                    .add(dx as f64 * gain, dx, Duration::from_millis(duration), false)
                     .1
                     .is_none());
             }
@@ -222,6 +401,7 @@ mod tests {
                             angle,
                             counts,
                             Duration::from_millis(90 + 30 * (i % 4) as u64),
+                            false,
                         )
                         .1;
                 }

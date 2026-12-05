@@ -397,7 +397,7 @@ impl AppView {
         let Some(result) = editor.preview(limits, cx) else {
             return;
         };
-        self.store_match(&target, result, None, cx);
+        self.store_match(&target, result, None, None, cx);
     }
 
     fn store_match(
@@ -405,6 +405,7 @@ impl AppView {
         target: &(String, String),
         result: Match,
         gain: Option<f64>,
+        steam_sensitivity: Option<f64>,
         cx: &mut Context<Self>,
     ) {
         let (game, device) = target;
@@ -451,6 +452,9 @@ impl AppView {
         let applying = gain.is_some() && self.apply_learned_profile(game, device, cx);
         let game_name = self.game_name(game);
         let mut saved = format!("Saved {x:.0} DPI · {:.2} cm/360°.", result.achieved);
+        if let Some(sensitivity) = steam_sensitivity {
+            saved.push_str(&format!(" Used saved Steam sensitivity {sensitivity}."));
+        }
         if let Some(error) = &reference_error {
             saved.push_str(&format!(" Could not save the default reference: {error}"));
         }

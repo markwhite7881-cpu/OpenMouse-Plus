@@ -1,5 +1,6 @@
 use super::*;
 use crate::profiles::GameProfile;
+use crate::turnscale_auto::Progress;
 use futures::StreamExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -19,13 +20,43 @@ struct Learning {
     purpose: Purpose,
     profile: Option<GameProfile>,
     executables: Vec<String>,
-    consistent: usize,
+    progress: Option<Progress>,
 }
 
 impl Drop for Learning {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Release);
     }
+}
+
+impl Learning {
+    fn end_notice(&self, reason: &str) -> String {
+        self.progress
+            .map(|p| format!("{reason} {}", p.summary()))
+            .unwrap_or_else(|| reason.to_owned())
+    }
+}
+
+fn acquire_gain(
+    cancel: &AtomicBool,
+    verify: impl Fn() -> Result<(), String>,
+    acquire: impl FnOnce() -> Result<(f64, Option<f64>), String>,
+) -> Result<(f64, Option<f64>), String> {
+    let active = || {
+        if cancel.load(Ordering::Acquire) {
+            Err("Learning cancelled.".to_owned())
+        } else {
+            Ok(())
+        }
+    };
+    active()?;
+    verify()?;
+    active()?;
+    let result = acquire()?;
+    active()?;
+    verify()?;
+    active()?;
+    Ok(result)
 }
 
 fn verify_reference_dpi(
@@ -56,6 +87,14 @@ impl MatchPage {
     pub(super) fn is_learning(&self) -> bool {
         self.job.is_some()
     }
+
+    fn stop(&mut self, reason: &str) {
+        if let Some(job) = self.job.take() {
+            let message = job.end_notice(reason);
+            crate::logging::log(&format!("[turnscale] {message}"));
+            self.notice = Some(message);
+        }
+    }
 }
 
 impl AppView {
@@ -74,22 +113,35 @@ impl AppView {
         let muted = cx.theme().muted_foreground;
         let note = |message: String| div().text_xs().text_color(muted).child(message);
         let name = self.game_name(&target.0);
+        let steam_game = crate::turnscale_steam::supports(&target.0);
         if let Some(job) = &page.job {
             let action = match job.purpose {
                 Purpose::Match { .. } => "Learning this game's sensitivity",
                 Purpose::Reference { .. } => "Learning your reference",
             };
-            return card
-                .child(div().text_sm().child(format!("{action} · {} consistent samples", job.consistent)))
-                .child(note(format!("Play {name} with this mouse. Make short left and right turns at different speeds, pausing briefly between them. Stay at hip fire and keep the sensitivity and DPI fixed.")))
-                .child(h_flex().child(Button::new("turnscale-stop").compact().label("Cancel learning")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(page) = &mut this.turnscale_page {
-                            page.job = None;
-                            page.notice = Some("Learning cancelled.".into());
-                        }
-                        cx.notify();
-                    }))));
+            card = card.child(div().text_sm().child(action));
+            if let Some(progress) = job.progress {
+                card = card
+                    .child(note(progress.summary()))
+                    .child(note(format!("Play {name}. {}", progress.guidance())));
+            } else {
+                card = card.child(note(format!(
+                    "Checking mouse and game settings for {name}…"
+                )));
+            }
+            return card.child(
+                h_flex().child(
+                    Button::new("turnscale-stop")
+                        .compact()
+                        .label("Cancel learning")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(page) = &mut this.turnscale_page {
+                                page.stop("Learning cancelled.");
+                            }
+                            cx.notify();
+                        })),
+                ),
+            );
         }
         if let Some(notice) = &page.notice {
             card = card.child(div().text_sm().child(notice.clone()));
@@ -104,14 +156,20 @@ impl AppView {
         } else if page.sources.is_none() {
             card = card.child(note("Reading saved reference games…".into()));
         } else {
-            card = card.child(note("Open the profile of a game whose sensitivity feels right. Select “Use this game as reference” and play while OpenMouse observes your turns.".into()));
+            card = card.child(note("Open the profile of a game whose sensitivity feels right and select “Use this game as reference”.".into()));
         }
         if let (Some(gain), Some((_, cm))) = (gain, selected) {
             if let Some(result) = hardware_match(cm, 1., gain, bounds) {
-                card = card.child(note(format!("Learned for this game · {:.0} DPI gives {:.2} cm/360°. Re-learn if you change its in-game sensitivity.", result.dpi, result.achieved)));
+                card = card.child(note(format!(
+                    "Using this game’s previous sensitivity · {:.0} DPI gives {:.2} cm/360°.",
+                    result.dpi, result.achieved
+                )));
             }
-        } else if selected.is_some() {
-            card = card.child(note(format!("Play {name} and turn both ways at hip fire. OpenMouse reads the game window and mouse movement to match this travel.")));
+        }
+        if steam_game {
+            card = card.child(note(format!("Uses {name}’s saved Steam sensitivity when available. Otherwise, play {name} and make short left and right turns.")));
+        } else {
+            card = card.child(note(format!("To measure {name}, play at hip fire and make short left and right turns at different speeds.")));
         }
         let enabled = readout.values_verified;
         if !enabled {
@@ -125,33 +183,68 @@ impl AppView {
                     .compact()
                     .label("Apply reference")
                     .disabled(!enabled || selected.is_none())
-                    .on_click(cx.listener(|this, _, _, cx| this.use_learned_gain(cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if steam_game {
+                            this.start_learning(false, false, cx);
+                        } else {
+                            this.use_learned_gain(cx);
+                        }
+                    })),
             );
         }
         let learn = Button::new("turnscale-learn")
             .compact()
             .label(if gain.is_some() {
-                "Re-learn while playing"
+                "Measure again"
             } else {
-                "Auto-match while playing"
+                "Auto-match DPI"
             })
             .disabled(!enabled || selected.is_none())
-            .on_click(cx.listener(|this, _, _, cx| this.start_learning(false, cx)));
-        actions = actions
-            .child(if gain.is_none() {
-                learn.primary()
-            } else {
-                learn
-            })
-            .child(
-                Button::new("turnscale-learn-reference")
-                    .compact()
-                    .label("Use this game as reference")
-                    .disabled(!enabled)
-                    .on_click(cx.listener(|this, _, _, cx| this.start_learning(true, cx))),
-            );
+            .on_click(cx.listener(|this, _, _, cx| this.start_learning(false, false, cx)));
+        if gain.is_none() {
+            actions = actions.child(learn.primary());
+        } else if !steam_game {
+            actions = actions.child(learn);
+        }
+        actions = actions.child(
+            Button::new("turnscale-learn-reference")
+                .compact()
+                .label("Use this game as reference")
+                .disabled(!enabled)
+                .on_click(cx.listener(|this, _, _, cx| this.start_learning(true, false, cx))),
+        );
         let editing = self.turnscale.is_some();
         let advanced = self.turnscale.as_ref().is_some_and(|e| e.advanced);
+        if steam_game && advanced {
+            actions = actions
+                .child(
+                    Button::new("turnscale-camera-match")
+                        .compact()
+                        .label("Measure DPI match in game")
+                        .disabled(!enabled || selected.is_none())
+                        .on_click(
+                            cx.listener(|this, _, _, cx| this.start_learning(false, true, cx)),
+                        ),
+                )
+                .child(
+                    Button::new("turnscale-camera-reference")
+                        .compact()
+                        .label("Measure reference in game")
+                        .disabled(!enabled)
+                        .on_click(
+                            cx.listener(|this, _, _, cx| this.start_learning(true, true, cx)),
+                        ),
+                );
+            if gain.is_some() {
+                actions = actions.child(
+                    Button::new("turnscale-reuse-match")
+                        .compact()
+                        .label("Use previous match")
+                        .disabled(!enabled || selected.is_none())
+                        .on_click(cx.listener(|this, _, _, cx| this.use_learned_gain(cx))),
+                );
+            }
+        }
         card.child(actions).child(
             h_flex()
                 .gap_2()
@@ -216,7 +309,7 @@ impl AppView {
         let Some((_, requested)) = self.selected_reference(&target, readout, cx) else {
             return;
         };
-        self.finish_learning(&target, Purpose::Match { requested }, gain, cx);
+        self.finish_learning(&target, Purpose::Match { requested }, gain, None, cx);
     }
 
     pub(in crate::app) fn ensure_turnscale_page(&mut self, cx: &mut Context<Self>) {
@@ -290,7 +383,10 @@ impl AppView {
                 .profile_overrides
                 .iter()
                 .any(|p| p.device == target.1 && p.game_id != target.0)
-            && !profile.is_some_and(|p| p.auto_apply && p.dpi.is_some_and(|planned| planned != dpi))
+            && !profile.is_some_and(|p| {
+                p.dpi.is_some_and(|planned| planned != dpi)
+                    && (p.auto_apply || !self.games.iter().any(|g| g.id == target.0 && g.running))
+            })
     }
 
     fn learning_problem(&self) -> Option<&'static str> {
@@ -331,8 +427,7 @@ impl AppView {
     pub(in crate::app) fn check_learning(&mut self, cx: &mut Context<Self>) {
         if let Some(reason) = self.learning_problem() {
             if let Some(page) = self.turnscale_page.as_mut() {
-                page.job = None;
-                page.notice = Some(reason.into());
+                page.stop(reason);
             }
             cx.notify();
         }
@@ -352,6 +447,7 @@ impl AppView {
 
     pub(super) fn match_notice(&mut self, message: String, error: bool, cx: &mut Context<Self>) {
         if let Some(page) = &mut self.turnscale_page {
+            crate::logging::log(&format!("[turnscale] {} profile: {message}", page.target.0));
             page.notice = Some(message.clone());
         }
         self.show_toast(message, error, cx);
@@ -404,11 +500,12 @@ impl AppView {
             (None, Some(dpi)) => format!("Active in game at {dpi:.0} DPI. Your previous mouse settings will return when it closes."),
             (None, None) => "The profile will apply on the next launch.".to_owned(),
         };
+        crate::logging::log(&format!("[turnscale] {game} profile: {state}"));
         page.notice = Some(format!("{saved} {state}"));
         cx.notify();
     }
 
-    fn start_learning(&mut self, reference: bool, cx: &mut Context<Self>) {
+    fn start_learning(&mut self, reference: bool, camera_only: bool, cx: &mut Context<Self>) {
         let Some(target) = self.editing_profile() else {
             return;
         };
@@ -432,7 +529,7 @@ impl AppView {
         let purpose = if reference {
             let Some(dpi) = r.dpi else { return };
             if !self.reference_dpi_is_stable(&target, profile.as_ref(), dpi) {
-                self.match_notice("Open the reference game and wait for its mouse profile to finish applying, then try again.".into(), true, cx);
+                self.match_notice("Start the reference game with the DPI you use to play. After its mouse profile has finished applying, try again.".into(), true, cx);
                 return;
             }
             Purpose::Reference { dpi }
@@ -447,7 +544,6 @@ impl AppView {
             .iter()
             .find(|g| g.id == target.0)
             .map(|g| g.executables.clone())
-            .filter(|exes| !exes.is_empty())
         else {
             self.match_notice(
                 "Add the game's executable through Games → Add game or app, then use that profile."
@@ -458,13 +554,14 @@ impl AppView {
             return;
         };
         enum Update {
-            Progress(usize),
-            Finished(Result<f64, String>),
+            Progress(Progress),
+            Finished(Result<(f64, Option<f64>), String>),
         }
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
         let cancel = Arc::new(AtomicBool::new(false));
         let stop = cancel.clone();
         let device = target.1.clone();
+        let game_id = target.0.clone();
         let exes = executables.clone();
         let verify = match purpose {
             Purpose::Reference { dpi } => Some((self.hid_service(), dpi)),
@@ -473,21 +570,53 @@ impl AppView {
         let thread = std::thread::Builder::new()
             .name("turnscale-learning".into())
             .spawn(move || {
+                let operation = if reference { "reference" } else { "DPI match" };
+                crate::logging::log(&format!("[turnscale] Started {operation} for {game_id}."));
                 let read_dpi = || match &verify {
                     Some((service, dpi)) => verify_reference_dpi(service, &device, *dpi),
                     None => Ok(()),
                 };
-                let result = (|| {
-                    read_dpi()?;
-                    if stop.load(Ordering::Acquire) {
-                        return Err("Learning cancelled.".into());
+                let mut last_progress = None;
+                let mut last_log = std::time::Instant::now();
+                let result = acquire_gain(&stop, read_dpi, || {
+                    let mut observe = || {
+                        if exes.iter().all(|exe| exe.trim().is_empty()) {
+                            return Err("Add the game's executable through Games → Add game or app, then use that profile.".into());
+                        }
+                        crate::logging::log(&format!("[turnscale] Waiting for {game_id} and the selected mouse."));
+                        last_progress = Some(Progress::default());
+                        let _ = tx.unbounded_send(Update::Progress(Progress::default()));
+                        crate::turnscale_auto::learn(&exes, &device, &stop, |progress| {
+                            last_progress = Some(progress);
+                            if last_log.elapsed() >= std::time::Duration::from_secs(15) {
+                                crate::logging::log(&format!(
+                                    "[turnscale] {game_id}: {}",
+                                    progress.summary()
+                                ));
+                                last_log = std::time::Instant::now();
+                            }
+                            let _ = tx.unbounded_send(Update::Progress(progress));
+                        })
+                    };
+                    if camera_only {
+                        observe().map(|gain| (gain, None))
+                    } else {
+                        crate::turnscale_steam::automatic_gain(&game_id, observe)
                     }
-                    let gain = crate::turnscale_auto::learn(&exes, &device, &stop, |count| {
-                        let _ = tx.unbounded_send(Update::Progress(count));
-                    })?;
-                    read_dpi()?;
-                    Ok(gain)
-                })();
+                });
+                let outcome = match &result {
+                    Ok((_, Some(sensitivity))) => {
+                        format!("Read saved Steam sensitivity {sensitivity}.")
+                    }
+                    Ok((_, None)) => "Camera measurement complete.".into(),
+                    Err(reason) => reason.clone(),
+                };
+                let summary = last_progress
+                    .map(|p| format!(" {}", p.summary()))
+                    .unwrap_or_default();
+                crate::logging::log(&format!(
+                    "[turnscale] {operation} for {game_id}: {outcome}{summary}"
+                ));
                 let _ = tx.unbounded_send(Update::Finished(result));
             });
         if let Err(error) = thread {
@@ -496,12 +625,13 @@ impl AppView {
         }
         let page = self.turnscale_page.as_mut().unwrap();
         page.notice = None;
+        page.pending_apply = None;
         page.job = Some(Learning {
             cancel: cancel.clone(),
             purpose,
             profile,
             executables,
-            consistent: 0,
+            progress: None,
         });
         cx.notify();
 
@@ -522,16 +652,18 @@ impl AppView {
                     return false;
                 };
                 match event {
-                    Update::Progress(count) => {
-                        job.consistent = count;
+                    Update::Progress(progress) => {
+                        job.progress = Some(progress);
                         cx.notify();
                         true
                     }
                     Update::Finished(result) => {
-                        page.job = None;
+                        let job = page.job.take().unwrap();
                         match result {
-                            Ok(gain) => v.finish_learning(&target, purpose, gain, cx),
-                            Err(message) => v.match_notice(message, true, cx),
+                            Ok((gain, saved)) => {
+                                v.finish_learning(&target, purpose, gain, saved, cx)
+                            }
+                            Err(message) => v.match_notice(job.end_notice(&message), true, cx),
                         }
                         false
                     }
@@ -549,6 +681,7 @@ impl AppView {
         target: &(String, String),
         purpose: Purpose,
         gain: f64,
+        saved_sensitivity: Option<f64>,
         cx: &mut Context<Self>,
     ) {
         match purpose {
@@ -562,7 +695,7 @@ impl AppView {
                     .and_then(|t| eligibility(t, profile.as_ref()).ok())
                     .and_then(|(_, bounds)| hardware_match(requested, 1., gain, bounds));
                 if let Some(matched) = matched {
-                    self.store_match(target, matched, Some(gain), cx);
+                    self.store_match(target, matched, Some(gain), saved_sensitivity, cx);
                 } else {
                     self.match_notice(
                         "Could not match the reference within this mouse’s supported DPI range."
@@ -585,7 +718,10 @@ impl AppView {
                     Ok(()) => {
                         self.turnscale = None;
                         let game = self.game_name(&target.0);
-                        self.match_notice(format!("Reference saved from {game} at {dpi:.0} DPI · {cm:.2} cm/360°. Open the game you want to match."), false, cx);
+                        let source = saved_sensitivity
+                            .map(|s| format!(" Used saved Steam sensitivity {s}."))
+                            .unwrap_or_default();
+                        self.match_notice(format!("Reference saved from {game} at {dpi:.0} DPI · {cm:.2} cm/360°.{source} Open the game you want to match."), false, cx);
                     }
                     Err(error) => self.match_notice(
                         format!("Could not save the reference: {error}"),
@@ -701,11 +837,90 @@ mod tests {
                 purpose: Purpose::Reference { dpi: 800. },
                 profile: None,
                 executables: game.executables.clone(),
-                consistent: 0,
+                progress: None,
             }),
         });
         view.games.push(game);
         view
+    }
+
+    #[test]
+    fn accepts_saved_settings_only_between_two_verified_reference_reads() {
+        use std::cell::Cell;
+        let reads = Cell::new(0);
+        let cancel = AtomicBool::new(false);
+        let saved = (0.0022, Some(0.05));
+        let result = super::acquire_gain(
+            &cancel,
+            || {
+                reads.set(reads.get() + 1);
+                Ok(())
+            },
+            || {
+                assert_eq!(reads.get(), 1);
+                Ok(saved)
+            },
+        );
+        assert_eq!(reads.get(), 2);
+        assert_eq!(result, Ok(saved));
+        reads.set(0);
+        let result = super::acquire_gain(
+            &cancel,
+            || {
+                reads.set(reads.get() + 1);
+                if reads.get() == 2 {
+                    Err("active DPI changed".into())
+                } else {
+                    Ok(())
+                }
+            },
+            || Ok(saved),
+        );
+        assert_eq!(result, Err("active DPI changed".into()));
+        assert!(super::acquire_gain(
+            &cancel,
+            || Err("read failed".into()),
+            || panic!("acquired after failed verification")
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn cancelled_measurement_keeps_the_last_capture_summary_on_the_profile() {
+        let mut view = learning_view();
+        let page = view.turnscale_page.as_mut().unwrap();
+        let job = page.job.as_mut().unwrap();
+        let stop = job.cancel.clone();
+        assert_eq!(job.end_notice("Learning cancelled."), "Learning cancelled.");
+        job.progress = Some(Default::default());
+        page.stop("Learning cancelled.");
+        assert!(stop.load(Ordering::Acquire));
+        assert!(page
+            .notice
+            .as_ref()
+            .unwrap()
+            .contains("Learning cancelled. Game window waiting"));
+        assert!(super::acquire_gain(
+            &stop,
+            || panic!("verified after cancel"),
+            || panic!("acquired after cancel")
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn closed_manual_reference_game_with_other_dpi_needs_an_in_game_read() {
+        let mut view = learning_view();
+        let target = view.turnscale_page.as_ref().unwrap().target.clone();
+        let profile = GameProfile {
+            dpi: Some(1600.),
+            auto_apply: false,
+            ..Default::default()
+        };
+        assert!(!view.reference_dpi_is_stable(&target, Some(&profile), 800.));
+        assert!(view.reference_dpi_is_stable(&target, Some(&profile), 1600.));
+        view.games[0].running = true;
+        assert!(view.reference_dpi_is_stable(&target, Some(&profile), 800.));
     }
 
     #[test]

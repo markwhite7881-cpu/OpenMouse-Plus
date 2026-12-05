@@ -441,7 +441,7 @@ impl WindowCapture {
         &mut self,
         client_size: (i32, i32),
         begin: Instant,
-    ) -> Result<Option<Vec<u8>>, String> {
+    ) -> Result<Option<(Vec<u8>, Instant)>, String> {
         if !self.active() {
             return Ok(None);
         }
@@ -454,7 +454,11 @@ impl WindowCapture {
         Ok(image)
     }
 
-    fn read_fresh(&mut self, client: (i32, i32), begin: Instant) -> WinResult<Option<Vec<u8>>> {
+    fn read_fresh(
+        &mut self,
+        client: (i32, i32),
+        begin: Instant,
+    ) -> WinResult<Option<(Vec<u8>, Instant)>> {
         let deadline = begin + WAIT;
         // Even a pending frame with a future presentation time may already have
         // been produced before our request. Empty the pool first.
@@ -465,7 +469,15 @@ impl WindowCapture {
             }
         }
         // SystemRelativeTime and QPC use the same monotonic time base.
+        let origin = Instant::now();
         let requested = qpc_time(self.frequency)?;
+        let calibrated = Instant::now();
+        // Both clocks use QPC on Windows. Limit skew if the capture thread
+        // was descheduled during the clock correlation.
+        if calibrated.duration_since(origin) > Duration::from_millis(1) {
+            return Ok(None);
+        }
+        let origin = origin + calibrated.duration_since(origin) / 2;
         while Instant::now() < deadline {
             let Some(frame) = self.next_frame()? else {
                 std::thread::sleep(Duration::from_millis(2));
@@ -485,9 +497,10 @@ impl WindowCapture {
                 frame.Close()?;
                 continue;
             }
+            let presented = origin + Duration::from_nanos((timestamp - requested) as u64 * 100);
             let image = self.read_client(&frame, client, deadline);
             frame.Close()?;
-            return image;
+            return Ok(image?.map(|pixels| (pixels, presented)));
         }
         Ok(None)
     }
@@ -739,7 +752,9 @@ mod tests {
         while Instant::now() < until && !verified {
             requests += 1;
             // Exercise the same capture path without taking foreground focus.
-            if let Some(img) = capture.read_fresh(size, Instant::now()).unwrap() {
+            let begin = Instant::now();
+            if let Some((img, presented)) = capture.read_fresh(size, begin).unwrap() {
+                assert!((begin..=Instant::now()).contains(&presented));
                 assert_eq!(img.len(), WIDTH * HEIGHT);
                 let sample = |x, y| img[y * WIDTH + x];
                 frames += 1;

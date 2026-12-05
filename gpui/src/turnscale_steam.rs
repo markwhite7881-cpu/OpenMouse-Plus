@@ -1,10 +1,84 @@
 //! Read the main player's saved horizontal sensitivity from a local Source 2 config.
 
+fn config_path(game_id: &str) -> Option<&'static str> {
+    match game_id {
+        "counter-strike-2" => Some("730/local/cfg/cs2_user_convars_0_slot0.vcfg"),
+        "deadlock" => Some("1422450/local/cfg/user_convars_0_slot0.vcfg"),
+        _ => None,
+    }
+}
+
+pub(crate) fn supports(game_id: &str) -> bool {
+    cfg!(windows) && config_path(game_id).is_some()
+}
+
+pub(crate) fn automatic_gain(
+    game_id: &str,
+    observe: impl FnOnce() -> Result<f64, String>,
+) -> Result<(f64, Option<f64>), String> {
+    select_gain(game_id, sensitivity(game_id), observe)
+}
+
+fn select_gain(
+    game_id: &str,
+    saved: Option<f64>,
+    observe: impl FnOnce() -> Result<f64, String>,
+) -> Result<(f64, Option<f64>), String> {
+    if let (Some(yaw), Some(sensitivity)) = (crate::turnscale::yaw(game_id), saved) {
+        let gain = yaw * sensitivity;
+        if gain.is_finite() && gain > 0.0 {
+            return Ok((gain, Some(sensitivity)));
+        }
+    }
+    observe().map(|gain| (gain, None))
+}
+
+#[cfg(test)]
+mod automatic_tests {
+    use super::select_gain;
+
+    #[test]
+    fn readable_deadlock_settings_finish_without_camera_samples() {
+        let saved = 0.049999997;
+        let (gain, source) =
+            select_gain("deadlock", Some(saved), || Err("0 camera samples".into())).unwrap();
+        assert_eq!(source, Some(saved));
+        assert!((gain - saved * 0.044).abs() < 1e-12);
+    }
+
+    #[test]
+    fn unsupported_or_unreadable_settings_use_the_camera() {
+        for (game, saved) in [
+            ("custom", Some(0.1)),
+            ("deadlock", None),
+            ("deadlock", Some(f64::NAN)),
+        ] {
+            assert_eq!(select_gain(game, saved, || Ok(0.05)), Ok((0.05, None)));
+            assert!(select_gain(game, saved, || Err("no game window".into())).is_err());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires a local Steam game and its expected saved sensitivity"]
+    fn reads_installed_game_through_the_automatic_path() {
+        let game = std::env::var("OPENMOUSE_TEST_STEAM_GAME").unwrap();
+        let expected: f64 = std::env::var("OPENMOUSE_TEST_STEAM_SENSITIVITY")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let (gain, source) =
+            super::automatic_gain(&game, || Err("config was not used".into())).unwrap();
+        assert_eq!(source, Some(expected));
+        assert_eq!(gain, crate::turnscale::yaw(&game).unwrap() * expected);
+    }
+}
+
 #[cfg(windows)]
 pub fn sensitivity(game_id: &str) -> Option<f64> {
     use winreg::{enums::HKEY_CURRENT_USER, RegKey};
 
-    let config = local::config_path(game_id)?;
+    let config = config_path(game_id)?;
     let roots = crate::games::steam_client_roots();
     // Two distinct client installations may have unrelated login histories.
     let [root] = roots.as_slice() else {
@@ -29,14 +103,6 @@ mod local {
     use std::fs;
     use std::io::{self, Read};
     use std::path::Path;
-
-    pub(super) fn config_path(game_id: &str) -> Option<&'static str> {
-        match game_id {
-            "counter-strike-2" => Some("730/local/cfg/cs2_user_convars_0_slot0.vcfg"),
-            "deadlock" => Some("1422450/local/cfg/user_convars_0_slot0.vcfg"),
-            _ => None,
-        }
-    }
 
     fn read_text(path: &Path) -> io::Result<String> {
         const LIMIT: u64 = 1024 * 1024;
@@ -131,6 +197,7 @@ mod local {
     #[cfg(test)]
     mod tests {
         use super::*;
+        use crate::turnscale_steam::config_path;
 
         fn convars(yaw: &str, sensitivity: &str) -> String {
             format!(

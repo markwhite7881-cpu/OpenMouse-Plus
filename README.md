@@ -25,11 +25,12 @@ Built with [GPUI](https://www.gpui.rs/) and Rust on top of [`@openmouse/protocol
 This local Turnscale edition adds **Games → game profile → Performance → Match sensitivity**.
 On Windows, OpenMouse can match a game's horizontal hip-fire sensitivity from ordinary play, including games with no known conversion formula.
 
-1. Choose a game that already feels right and click **Use this game as reference** in its mouse profile. Switch back to the game and look around. You can skip this step if the panel already shows your preferred reference.
-2. Open the target game's mouse profile, click **Auto-match while playing** and resume playing. Use **Games → Add game or app** to add a missing executable.
-3. OpenMouse compares the selected mouse's input with the camera rotation visible in the game window. Once several turns in both directions and at different speeds agree, it saves the closest supported horizontal DPI to the game profile. OpenMouse uses the profile when the game runs and restores the previous settings on exit.
+1. Choose a game that already feels right and click **Use this game as reference** in its mouse profile. You can skip this step if the panel already shows your preferred reference.
+2. Open the target game's mouse profile and click **Auto-match DPI**. Use **Games → Add game or app** to add a missing executable.
+3. For Deadlock and Counter-Strike 2, OpenMouse checks the active Steam account's saved sensitivity when you click. With readable standard horizontal settings it can save a reference or match DPI without launching the game. If you have changed settings in a game that is still open, ensure it has saved them first.
+4. When the game has no usable saved settings, switch to it and play. The panel shows capture progress. OpenMouse compares horizontal mouse movement with visible camera rotation in both directions at different speeds. Before saving, it checks the result against at least one turn with the mouse briefly stationary before and after it. It saves the closest supported DPI to the game profile and restores the previous settings on exit.
 
-Each learning session lasts up to three minutes. Frames are processed in memory and discarded. If the window cannot be captured or the turns do not produce a consistent result, the session ends without saving a match. Learn again if you change the game's look settings.
+Capture allows up to three minutes with the game in the foreground and up to fifteen minutes overall, including launch time. Frames are processed in memory and discarded. If capture times out, the panel explains which signals were available and keeps the previous profile. Repeat the match after changing the game's look settings.
 
 The calculator also supports direct conversions for Counter-Strike 2, Deadlock and VALORANT with standard horizontal settings, importing saved Steam sensitivity for CS2 and Deadlock on Windows. It accepts existing Turnscale calibrations and a manually specified reference distance in cm/360°.
 
