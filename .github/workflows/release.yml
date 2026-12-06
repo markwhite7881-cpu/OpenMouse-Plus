@@ -73,6 +73,13 @@ jobs:
         run: cargo build --locked --release
         working-directory: gpui/installer
 
+      - name: Test installer and compare embedded Windows payload
+        shell: pwsh
+        run: |
+          $env:OPENMOUSE_GPUI_EXE = (Resolve-Path ../target/release/openmouse-gpui.exe).Path
+          cargo test --locked --release
+        working-directory: gpui/installer
+
       - name: Stage Windows release files
         shell: bash
         run: |

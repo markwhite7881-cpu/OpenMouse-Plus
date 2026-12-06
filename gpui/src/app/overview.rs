@@ -8,7 +8,7 @@ fn tile_name(tile: &Tile) -> &str {
 }
 
 fn tile_kind(tile: &Tile) -> String {
-    let kind = if tile.keyboard { "Keyboard" } else { "Mouse" };
+    let kind = crate::i18n::text(if tile.keyboard { "Keyboard" } else { "Mouse" });
     if tile.display_brand.trim().is_empty() {
         kind.to_string()
     } else {

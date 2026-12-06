@@ -14,7 +14,7 @@ impl AppView {
         let staged = &self.devices.staged;
 
         // One quiet line under the name: brand, link and battery.
-        let kind = if tile.keyboard { "Keyboard" } else { "Mouse" };
+        let kind = crate::i18n::text(if tile.keyboard { "Keyboard" } else { "Mouse" });
         let manufacturer = if tile.display_brand.trim().is_empty() {
             kind.to_string()
         } else {

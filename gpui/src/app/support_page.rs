@@ -145,7 +145,7 @@ impl AppView {
         }
         for tile in &self.devices.tiles {
             let key = tile.key.clone();
-            let kind = if tile.keyboard { "Keyboard" } else { "Mouse" };
+            let kind = crate::i18n::text(if tile.keyboard { "Keyboard" } else { "Mouse" });
             let name = if tile.name.trim().is_empty() {
                 kind.to_owned()
             } else {
@@ -157,7 +157,7 @@ impl AppView {
                 TileStatus::Failed(_) => "Connection failed",
                 TileStatus::Idle => "Available",
             };
-            let details = [kind, tile.display_brand.as_str(), state]
+            let details = [kind, tile.display_brand.as_str(), crate::i18n::text(state)]
                 .into_iter()
                 .filter(|s| !s.trim().is_empty())
                 .collect::<Vec<_>>()

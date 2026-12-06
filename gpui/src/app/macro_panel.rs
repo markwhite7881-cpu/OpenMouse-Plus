@@ -271,9 +271,9 @@ impl AppView {
         }
         if spec.mouse {
             let mut clicks = h_flex().gap_1().flex_wrap();
-            for name in ["Left", "Right", "Middle", "Back", "Forward"] {
-                clicks = clicks.child(self.chip(format!("macro-click-{name}"), crate::ui_format!("+ {name} click", "+ нажатие {name}"), false, cx, move |this, cx| {
-                    let key = crate::ui_format!("Mouse {name}", "Мышь {name}");
+            for (name, russian_label) in [("Left", "ЛКМ"), ("Right", "ПКМ"), ("Middle", "СКМ"), ("Back", "Назад"), ("Forward", "Вперёд")] {
+                clicks = clicks.child(self.chip(format!("macro-click-{name}"), if crate::i18n::russian() { format!("+ {russian_label}") } else { format!("+ {name} click") }, false, cx, move |this, cx| {
+                    let key = format!("Mouse {name}");
                     if event_editor {
                         this.macros.end_capture(most);
                         let now = Instant::now();
