@@ -148,8 +148,12 @@ for (const spec of platformArgs) {
   const filePath = spec.slice(eq + 1);
   const data = readFileSync(filePath);
   const asset = path.basename(filePath);
+  // Windows 1.4.1 verifies this exact URL before following GitHub’s repository rename.
+  const assetRepo = platform === "windows-x86_64" && repo === "markwhite7881-cpu/OpenMouse-Plus"
+    ? "markwhite7881-cpu/OpenMouse-Studio"
+    : repo;
   platforms[platform] = {
-    url: `https://github.com/${repo}/releases/download/${tag}/${asset}`,
+    url: `https://github.com/${assetRepo}/releases/download/${tag}/${asset}`,
     sha256: createHash("sha256").update(data).digest("hex"),
     size: statSync(filePath).size,
   };
