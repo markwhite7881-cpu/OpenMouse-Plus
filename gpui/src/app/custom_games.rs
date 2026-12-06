@@ -37,7 +37,7 @@ impl AppView {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Add".into()),
+            prompt: Some(crate::i18n::text("Add").into()),
         });
         cx.spawn(async move |view, cx| {
             // Cancelled, or the dialog could not open.
@@ -61,12 +61,12 @@ impl AppView {
                 self.open_profile(&entry.id, cx);
             }
             Err(AddError::AlreadyListed(id)) => {
-                self.show_toast(format!("{} is already in your list.", self.game_name(&id)), false, cx);
+                self.show_toast(crate::ui_format!("{} is already in your list.", "{} уже есть в вашем списке.", self.game_name(&id)), false, cx);
                 self.open_profile(&id, cx);
             }
             Err(AddError::NotAProgram) => {
                 let wanted = if cfg!(windows) { "an .exe file" } else { "an app" };
-                self.show_toast(format!("Choose {wanted}."), true, cx);
+                self.show_toast(crate::ui_format!("Choose {wanted}.", "Выберите {wanted}."), true, cx);
             }
         }
     }
@@ -216,13 +216,13 @@ impl AppView {
                         Button::new("custom-rename-save")
                             .primary()
                             .compact()
-                            .label("Save")
+                            .label(crate::i18n::text("Save"))
                             .on_click(cx.listener(|this, _, _, cx| this.rename_custom_game(cx))),
                     )
                     .child(
                         Button::new("custom-rename-cancel")
                             .compact()
-                            .label("Cancel")
+                            .label(crate::i18n::text("Cancel"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(editor) = &mut this.name_editor {
                                     editor.editing = false;
@@ -242,8 +242,8 @@ impl AppView {
                         .ghost()
                         .compact()
                         .icon(IconName::Pencil)
-                        .tooltip("Rename application")
-                        .accessibility_label("Rename application")
+                        .tooltip(crate::i18n::text("Rename application"))
+                        .accessibility_label(crate::i18n::text("Rename application"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Some(editor) = &mut this.name_editor {
                                 editor.editing = true;

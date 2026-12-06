@@ -1,5 +1,6 @@
 //! The page for a single device.
 
+use crate::app::widgets::ui_text;
 use super::*;
 
 impl AppView {
@@ -36,8 +37,8 @@ impl AppView {
                 Button::new("device-back")
                     .ghost()
                     .icon(IconName::ArrowLeft)
-                    .tooltip("Back to devices")
-                    .accessibility_label("Back to devices")
+                    .tooltip(crate::i18n::text("Back to devices"))
+                    .accessibility_label(crate::i18n::text("Back to devices"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.devices.open = None;
                         this.devices.write_error = None;
@@ -76,7 +77,7 @@ impl AppView {
             .border_color(cx.theme().border)
             .bg(cx.theme().sidebar)
             .shadow_lg()
-            .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(fg).child("Unsaved changes"))
+            .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(fg).child(crate::i18n::text("Unsaved changes")))
             .child(
                 h_flex()
                     .gap_2()
@@ -84,7 +85,7 @@ impl AppView {
                         Button::new("revert")
                             .ghost()
                             .compact()
-                            .label("Revert")
+                            .label(crate::i18n::text("Revert"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.devices.staged = Staged::default();
                                 this.devices.write_error = None;
@@ -95,7 +96,7 @@ impl AppView {
                         Button::new("apply-changes")
                             .primary()
                             .compact()
-                            .label(if busy { self.progress_label("Applying…") } else { "Apply Changes" })
+                            .label(ui_text(if busy { self.progress_label("Applying…") } else { "Apply Changes" }))
                             .on_click(cx.listener(|this, _, _, cx| this.apply_staged(cx))),
                     ),
             );
@@ -142,7 +143,7 @@ impl AppView {
         let instant = !profile_mode && self.settings.instant_apply;
 
         let heading = move |title: &str| {
-            div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(title.to_string())
+            div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(ui_text(title.to_string()))
         };
         let section = |title: &str, cx: &App| panel(cx).child(heading(title));
 
@@ -169,8 +170,8 @@ impl AppView {
 
                 // Locked while a game profile is in control of this device.
                 if let Some(game) = self.locked_game() {
-                    col = col.child(self.motion.row(div().text_sm().text_color(muted).child(format!(
-                        "Locked while {game} is running - these are your game profile's settings, and they're editable again once the game closes."
+                    col = col.child(self.motion.row(div().text_sm().text_color(muted).child(crate::ui_format!(
+                        "Locked while {game} is running - these are your game profile's settings, and they're editable again once the game closes.", "Пока работает {game}, действуют настройки её профиля. Их можно будет изменить после выхода."
                     ))));
                 }
 
@@ -195,12 +196,12 @@ impl AppView {
                     };
                     match running.and_then(|p| self.render_logitech_stages(p, cx)) {
                         Some(stages) => col = col.child(self.motion.row(stages)),
-                        None => col = col.child(self.motion.row(div().text_sm().text_color(muted).child(note))),
+                        None => col = col.child(self.motion.row(div().text_sm().text_color(muted).child(ui_text(note)))),
                     }
                     if unread {
                         col = col.child(self.motion.row(
                             Button::new("stages-read-again")
-                                .label("Read DPI stages")
+                                .label(crate::i18n::text("Read DPI stages"))
                                 .on_click(cx.listener(|this, _, _, cx| this.load_onboard_profiles(cx)))),
                         );
                     }
@@ -240,7 +241,7 @@ impl AppView {
                         h_flex()
                             .gap_3()
                             .items_center()
-                            .children(label.map(|l| div().w(px(14.)).text_sm().text_color(muted).child(l.to_string())))
+                            .children(label.map(|l| div().w(px(14.)).text_sm().text_color(muted).child(ui_text(l.to_string()))))
                             .child(Button::new(SharedString::from(down_id)).compact().label("−").on_click(
                                 cx.listener(move |this, _, _, cx| apply(this, -step, cx)),
                             ))
@@ -283,12 +284,12 @@ impl AppView {
                                         cx.notify();
                                     })),
                                 )
-                                .child(div().text_sm().text_color(fg).child("Link X and Y"))
-                                .child(div().text_xs().text_color(muted).child("Move both axes together")),
+                                .child(div().text_sm().text_color(fg).child(crate::i18n::text("Link X and Y")))
+                                .child(div().text_xs().text_color(muted).child(crate::i18n::text("Move both axes together"))),
                         );
                     }
-                    let now = if (cur_y - current).abs() > 0.5 { format!("now {current:.0} (Y {cur_y:.0})") } else { format!("now {current:.0}") };
-                    col = col.child(self.motion.row(card.child(div().text_xs().text_color(muted).child(now))));
+                    let now = if (cur_y - current).abs() > 0.5 { crate::ui_format!("now {current:.0} (Y {cur_y:.0})", "сейчас {current:.0} (Y {cur_y:.0})") } else { crate::ui_format!("now {current:.0}", "сейчас {current:.0}") };
+                    col = col.child(self.motion.row(card.child(div().text_xs().text_color(muted).child(ui_text(now)))));
                 }
 
                 for group in r.tabs.performance.iter().filter(|g| g.title == "DPI stages") {
@@ -304,7 +305,7 @@ impl AppView {
                     for rate in r.polling_rates.iter().copied() {
                         row = row.child(self.chip(
                             format!("poll-{rate}"),
-                            format!("{rate} Hz"),
+                            crate::ui_format!("{rate} Hz", "{rate} Гц"),
                             shown == Some(rate),
                             cx,
                             move |this, cx| {
@@ -316,7 +317,7 @@ impl AppView {
                     }
                     let mut card = section("Polling rate", cx).child(h_flex().child(row.when(read_only, |r| r.opacity(0.45))));
                     if read_only {
-                        card = card.child(div().text_xs().text_color(muted).child("This mouse reports its polling rate but doesn't let it be changed."));
+                        card = card.child(div().text_xs().text_color(muted).child(crate::i18n::text("This mouse reports its polling rate but doesn't let it be changed.")));
                     }
                     col = col.child(self.motion.row(card));
                 }
@@ -343,13 +344,11 @@ impl AppView {
                             },
                         ));
                     }
-                    col = col.child(self.motion.row(section("Lift-off distance", cx).child(h_flex().child(row.when(disabled, |r| r.opacity(0.45)))).child(div().text_xs().text_color(muted).child(
-                        if disabled {
+                    col = col.child(self.motion.row(section("Lift-off distance", cx).child(h_flex().child(row.when(disabled, |r| r.opacity(0.45)))).child(div().text_xs().text_color(muted).child(ui_text(if disabled {
                             "Available with a gaming surface mode selected - lift-off distance is ignored while surface tracking is off."
                         } else {
                             "How far you can lift the mouse before tracking stops. Higher values keep tracking a little longer."
-                        },
-                    ))));
+                        })))));
                 }
 
                 if let (Some(current), Some(c)) = (&r.surface, &r.controls) {
@@ -364,9 +363,7 @@ impl AppView {
                             move |this, cx| this.edit("surface", serde_json::json!(mode), cx),
                         ));
                     }
-                    col = col.child(self.motion.row(section("Gaming surface mode", cx).child(h_flex().child(row)).child(div().text_xs().text_color(muted).child(
-                        "Tunes the sensor for gaming mouse pads. Auto lets the mouse decide; turn it off if tracking misbehaves on a non-gaming surface.",
-                    ))));
+                    col = col.child(self.motion.row(section("Gaming surface mode", cx).child(h_flex().child(row)).child(div().text_xs().text_color(muted).child(crate::i18n::text("Tunes the sensor for gaming mouse pads. Auto lets the mouse decide; turn it off if tracking misbehaves on a non-gaming surface.")))));
                 }
 
                 // Everything else the device reports (sleep, motion sync, DPI stages,
@@ -391,15 +388,15 @@ impl AppView {
                     col = col.child(self.motion.row(div().text_sm().text_color(muted).child(self.progress_label("Applying…"))));
                 }
                 if let Some(error) = &self.devices.write_error {
-                    col = col.child(self.motion.row(div().text_sm().text_color(cx.theme().danger).child(format!("Could not apply: {error}"))));
+                    col = col.child(self.motion.row(div().text_sm().text_color(cx.theme().danger).child(crate::ui_format!("Could not apply: {error}", "Не удалось применить: {error}", error = crate::i18n::tr(&error.to_string())))));
                 }
                 col.into_any_element()
             }
             TileStatus::Failed(error) => self.motion.row(div()
                 .text_sm()
                 .text_color(cx.theme().danger)
-                .child(format!("Could not read this device: {error}"))),
-            _ => self.motion.row(div().text_sm().text_color(muted).child("Connecting…")),
+                .child(crate::ui_format!("Could not read this device: {error}", "Не удалось прочитать данные устройства: {error}", error = crate::i18n::tr(&error.to_string())))),
+            _ => self.motion.row(div().text_sm().text_color(muted).child(crate::i18n::text("Connecting…"))),
         };
 
         let firmware = match &tile.status {
@@ -488,7 +485,7 @@ impl AppView {
             navigation = navigation
                 .child(picture.rounded_lg().bg(Hsla { a: 0.045, ..fg }))
                 .child(tab_group.when_some(firmware, |group, version| group.child(
-                    div().pl_1().text_xs().text_color(muted).child(format!("Firmware {version}")),
+                    div().pl_1().text_xs().text_color(muted).child(crate::ui_format!("Firmware {version}", "Прошивка {version}")),
                 )));
         } else {
             navigation = navigation.child(tab_group);
@@ -503,7 +500,7 @@ impl AppView {
                     .child(divider(cx))
                     .child(
                         div().w_full().flex().flex_col().gap_1().px_1().pb_1()
-                            .child(div().text_xs().text_color(muted).child("Firmware"))
+                            .child(div().text_xs().text_color(muted).child(crate::i18n::text("Firmware")))
                             .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(fg).child(version)),
                     ));
             columns = columns.child(self.motion.anchor(image_panel));

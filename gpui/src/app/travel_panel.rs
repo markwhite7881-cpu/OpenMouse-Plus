@@ -1,6 +1,7 @@
 //! Live travel of the two magnetic buttons, with each trigger point marked. The
 //! mouse is only read while this is on screen and nothing is being written.
 
+use crate::app::widgets::ui_text;
 use super::*;
 use std::collections::VecDeque;
 use std::time::Instant;
@@ -241,7 +242,7 @@ impl AppView {
                 .child(
                     h_flex()
                         .justify_between()
-                        .child(div().text_xs().text_color(muted).child(title))
+                        .child(div().text_xs().text_color(muted).child(ui_text(title)))
                         .child(
                             div()
                                 .text_sm()
@@ -262,14 +263,14 @@ impl AppView {
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(muted).child("Live travel"))
+            .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(muted).child(crate::i18n::text("Live travel")))
             .child(h_flex().gap_4().child(graph(0, "Left button")).child(graph(1, "Right button")));
         let note = match (&self.travel.failed, self.travel.samples.is_empty()) {
             (Some(problem), _) => Some(problem.clone()),
             (None, true) => Some("Press a button to see its travel.".to_string()),
             _ => None,
         };
-        card = card.children(note.map(|text| div().text_xs().text_color(muted).child(text)));
+        card = card.children(note.map(|text| div().text_xs().text_color(muted).child(ui_text(text))));
         card.into_any_element()
     }
 }

@@ -3,6 +3,7 @@
 //! Keychron's dynamic sensitivity and WALLHACK's custom curve, whose controls
 //! come from the shared JS one per number.
 
+use crate::app::widgets::ui_text;
 use super::*;
 use crate::hid::{ControlSpec, Section};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -63,14 +64,14 @@ fn parse(typed: &[(String, String)], speed: (f64, f64), gain: (f64, f64)) -> Res
                 .parse::<f64>()
                 .ok()
                 .filter(|n| (min..=max).contains(n))
-                .ok_or_else(|| format!("Point {point}: {what} must be between {min} and {max}."))
+                .ok_or_else(|| crate::ui_format!("Point {point}: {what} must be between {min} and {max}.", "Точка {point}: значение «{what}» должно быть в пределах от {min} до {max}.", what = crate::i18n::tr(&what.to_string())))
         };
         let s = read(s, "speed", speed)?;
         if s.fract() != 0.0 {
-            return Err(format!("Point {point}: speed must be a whole number."));
+            return Err(crate::ui_format!("Point {point}: speed must be a whole number.", "Точка {point}: скорость должна быть целым числом."));
         }
         if out.last().is_some_and(|(before, _)| s <= *before) {
-            return Err(format!("Point {point}: speed must be higher than the point before."));
+            return Err(crate::ui_format!("Point {point}: speed must be higher than the point before.", "Точка {point}: скорость должна быть выше, чем у предыдущей точки."));
         }
         out.push((s, read(g, "gain", gain)?));
     }
@@ -145,7 +146,7 @@ impl AppView {
         // Keychron's presets fix the points; only its custom curve is editable.
         let editable = mode.is_none_or(|c| c.current.as_i64() == Some(0));
 
-        let mut card = panel(cx).child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(section.title.clone()));
+        let mut card = panel(cx).child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(ui_text(section.title.clone())));
         if let Some(c) = enabled {
             card = card.child(self.render_control(c, cx));
         }
@@ -185,7 +186,7 @@ impl AppView {
             pairs.iter().map(|(s, g)| (s.current.as_f64().unwrap_or(0.0), g.current.as_f64().unwrap_or(0.0))).collect()
         });
 
-        let heading = |text: &'static str| div().flex_1().text_xs().text_color(muted).child(text);
+        let heading = |text: &'static str| div().flex_1().text_xs().text_color(muted).child(ui_text(text));
         let mut table = div()
             .flex()
             .flex_col()
@@ -206,18 +207,18 @@ impl AppView {
         );
         if !editable {
             return card
-                .child(div().text_xs().text_color(muted).child("This preset fixes the curve. Choose Custom to edit it."))
+                .child(div().text_xs().text_color(muted).child(crate::i18n::text("This preset fixes the curve. Choose Custom to edit it.")))
                 .into_any_element();
         }
         let changed = typed != editor.source.2;
         if let Err(problem) = &curve {
-            card = card.child(div().text_xs().text_color(cx.theme().danger).child(problem.clone()));
+            card = card.child(div().text_xs().text_color(cx.theme().danger).child(ui_text(problem.clone())));
         }
         let ready = curve.ok().filter(|_| changed);
         card.child(
             Button::new("curve-apply")
                 .primary()
-                .label("Apply")
+                .label(crate::i18n::text("Apply"))
                 .disabled(ready.is_none())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(points) = &ready {

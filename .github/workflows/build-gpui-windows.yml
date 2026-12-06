@@ -65,10 +65,10 @@ jobs:
           OPENMOUSE_GPUI_EXE: ../target/ci/openmouse-gpui.exe
 
       - name: Rename installer artifact
-        run: cp gpui/installer/target/release/openmouse-installer.exe OpenMouseDesktopSetup.exe
+        run: cp gpui/installer/target/release/openmouse-installer.exe OpenMouseStudioSetup.exe
 
       - uses: actions/upload-artifact@v4
         with:
           name: openmouse-windows
-          path: OpenMouseDesktopSetup.exe
+          path: OpenMouseStudioSetup.exe
           if-no-files-found: error

@@ -28,7 +28,7 @@ pub fn compose(share: Share, facts: &Facts) -> (String, String) {
     let mut lines: Vec<String> = Vec::new();
     if share.game {
         if let Some(game) = facts.running_game {
-            lines.push(format!("Playing {game}"));
+            lines.push(if crate::i18n::russian() { format!("В игре {game}") } else { format!("Playing {game}") });
         }
     }
     if share.device {
@@ -42,14 +42,14 @@ pub fn compose(share: Share, facts: &Facts) -> (String, String) {
             stats.push(format!("{dpi:.0} DPI"));
         }
         if let Some(hz) = facts.polling_hz {
-            stats.push(format!("{hz:.0} Hz"));
+            stats.push(crate::i18n::tr(&format!("{hz:.0} Hz")));
         }
         if !stats.is_empty() {
             lines.push(stats.join(" · "));
         }
     }
     match lines.len() {
-        0 => ("Managing mouse settings".to_string(), String::new()),
+        0 => (crate::i18n::tr("Managing mouse settings"), String::new()),
         1 => (lines.remove(0), String::new()),
         _ => {
             let top = lines.remove(0);

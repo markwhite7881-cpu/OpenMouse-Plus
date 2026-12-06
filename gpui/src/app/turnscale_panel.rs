@@ -1,5 +1,6 @@
 //! Match horizontal hip-fire travel through the selected game's mouse profile.
 
+use crate::app::widgets::ui_text;
 use super::*;
 use crate::hid::DpiBounds;
 use crate::turnscale::{distance, match_dpi, yaw};
@@ -20,7 +21,7 @@ const SOURCES: [(&str, &str); 3] = [
 
 fn match_label(label: impl Into<SharedString>, cx: &App) -> Div {
     div().text_xs().font_weight(FontWeight::MEDIUM)
-        .text_color(cx.theme().muted_foreground).child(label.into())
+        .text_color(cx.theme().muted_foreground).child(ui_text(label))
 }
 
 fn match_metric(label: impl Into<SharedString>, value: String, unit: &'static str, cx: &App) -> Div {
@@ -31,7 +32,7 @@ fn match_metric(label: impl Into<SharedString>, value: String, unit: &'static st
         .child(
             h_flex().gap_1p5().items_baseline()
                 .child(div().text_size(px(22.)).font_weight(FontWeight::SEMIBOLD).child(value))
-                .child(div().text_xs().text_color(cx.theme().muted_foreground).child(unit)),
+                .child(div().text_xs().text_color(cx.theme().muted_foreground).child(ui_text(unit))),
         )
 }
 
@@ -40,7 +41,7 @@ fn match_status(message: impl Into<SharedString>, cx: &App) -> Div {
         .border_1().border_color(cx.theme().border)
         .bg(Hsla { a: 0.035, ..cx.theme().foreground })
         .child(Icon::new(IconName::MessageCircle).size(px(15.)).text_color(cx.theme().muted_foreground))
-        .child(div().flex_1().min_w_0().text_sm().child(message.into()))
+        .child(div().flex_1().min_w_0().text_sm().child(ui_text(message)))
 }
 
 struct Field {
@@ -388,7 +389,7 @@ impl AppView {
                 .map(|v| format!("{origin} · {v} DPI"))
                 .unwrap_or_else(|| origin.to_owned());
             if let Some(s) = sensitivity {
-                origin.push_str(&format!(" · Steam sensitivity {s}"));
+                origin.push_str(&crate::ui_format!(" · Steam sensitivity {s}", " · Чувствительность в Steam: {s}"));
             }
             references.push(Reference {
                 game: id,
@@ -472,7 +473,7 @@ impl AppView {
             |p| *p = updated,
             cx,
         ) {
-            let message = format!("Could not save the DPI profile: {error}");
+            let message = crate::ui_format!("Could not save the DPI profile: {error}", "Не удалось сохранить профиль DPI: {error}", error = crate::i18n::tr(&error.to_string()));
             if page_is_target {
                 self.match_notice(message, true, cx);
             } else {
@@ -486,20 +487,20 @@ impl AppView {
         }
         let applying = gain.is_some() && self.apply_learned_profile(game, device, cx);
         let game_name = self.game_name(game);
-        let mut saved = format!("Saved {x:.0} DPI · {:.2} cm/360°.", result.achieved);
+        let mut saved = crate::ui_format!("Saved {x:.0} DPI · {:.2} cm/360°.", "Сохранено: {x:.0} DPI · {:.2} см/360°.", result.achieved);
         if let Some(sensitivity) = steam_sensitivity {
-            saved.push_str(&format!(" Used saved Steam sensitivity {sensitivity}."));
+            saved.push_str(&crate::ui_format!(" Used saved Steam sensitivity {sensitivity}.", " Использована сохранённая чувствительность Steam: {sensitivity}."));
         }
         if let Some(error) = &reference_error {
-            saved.push_str(&format!(" Could not save the default reference: {error}"));
+            saved.push_str(&crate::ui_format!(" Could not save the default reference: {error}", " Не удалось сохранить эталон по умолчанию: {error}", error = crate::i18n::tr(&error.to_string())));
         }
         let text = if applying {
             if page_is_target {
                 self.track_live_match(saved.clone());
             }
-            format!("{saved} Applying to {game_name}.")
+            crate::ui_format!("{saved} Applying to {game_name}.", "{saved} Применение для {game_name}.")
         } else {
-            format!("{saved} The profile will apply on the next launch of {game_name}.")
+            crate::ui_format!("{saved} The profile will apply on the next launch of {game_name}.", "{saved} Профиль будет применён при следующем запуске {game_name}.")
         };
         if page_is_target {
             self.match_notice(text, reference_error.is_some(), cx);
@@ -510,7 +511,7 @@ impl AppView {
 
     pub(super) fn render_turnscale(&self, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
-        let note = |text: String| div().text_xs().text_color(muted).child(text);
+        let note = |text: String| div().text_xs().text_color(muted).child(ui_text(text));
         let mut card = panel(cx).w_full().flex_none().gap_3().child(
             div().relative().w_full().min_h(px(36.)).pl(px(48.)).flex().flex_col().justify_center()
                 .child(
@@ -519,9 +520,9 @@ impl AppView {
                         .child(Icon::new(IconName::Gauge).size(px(20.)).text_color(muted)),
                 )
                 .child(div().w_full().whitespace_nowrap().text_size(px(17.))
-                    .font_weight(FontWeight::SEMIBOLD).child("Match sensitivity"))
+                    .font_weight(FontWeight::SEMIBOLD).child(crate::i18n::text("Match sensitivity")))
                 .child(div().w_full().text_xs().text_color(muted)
-                    .child("Match the distance your mouse travels for a full turn.")),
+                    .child(crate::i18n::text("Match the distance your mouse travels for a full turn."))),
         );
         if cfg!(windows) {
             card = self.render_background_reference(card, cx);
@@ -564,7 +565,7 @@ impl AppView {
                     h_flex().child(
                         Button::new("turnscale-open")
                             .compact()
-                            .label("Calculate DPI")
+                            .label(crate::i18n::text("Calculate DPI"))
                             .disabled(
                                 self.turnscale_page
                                     .as_ref()
@@ -619,25 +620,25 @@ impl AppView {
                 .turnscale_reference_cm
                 .filter(|cm| cm.is_finite() && *cm > 0.)
             {
-                card = card.child(note(format!("Saved distance: {cm:.2} cm/360°")));
+                card = card.child(note(crate::ui_format!("Saved distance: {cm:.2} cm/360°", "Сохранённое расстояние: {cm:.2} см/360°")));
             }
         }
         if automatic && !editor.advanced {
             return card.into_any_element();
         }
-        let target_label = format!("{} hip-fire sensitivity", self.game_name(&target.0));
+        let target_label = crate::ui_format!("{} hip-fire sensitivity", "Чувствительность без прицела в {}", self.game_name(&target.0));
         card = card
             .child(divider(cx))
             .child(editor.target_sensitivity.render(&target_label, cx));
         if let Some(yaw) = yaw(&target.0) {
-            let mut hint = format!("Default horizontal yaw · {yaw}° per count at sensitivity 1.");
+            let mut hint = crate::ui_format!("Default horizontal yaw · {yaw}° per count at sensitivity 1.", "Базовый коэффициент горизонтального поворота: {yaw}° на отсчёт при чувствительности 1.");
             if let Some(s) = editor.target_steam {
-                hint.push_str(&format!(" Steam sensitivity {s}."));
+                hint.push_str(&crate::ui_format!(" Steam sensitivity {s}.", " Чувствительность в Steam: {s}."));
             }
             card = card.child(note(hint));
         } else if let Some(c) = &editor.target_calibration {
-            card = card.child(note(format!(
-                "From saved Turnscale measurement · linear estimate. {:.2} cm/360° at {} DPI and sensitivity {}.",
+            card = card.child(note(crate::ui_format!(
+                "From saved Turnscale measurement · linear estimate. {:.2} cm/360° at {} DPI and sensitivity {}.", "По сохранённому замеру Turnscale, линейная оценка: {:.2} см/360° при {} DPI и чувствительности {}.",
                 c.cm, c.dpi, c.sens)));
         } else {
             card = card.child(editor.manual_yaw.render("Measured horizontal yaw (° per count at sensitivity 1)", cx))
@@ -653,8 +654,8 @@ impl AppView {
                         .child(match_metric("Matched setting", format!("{:.0}", result.dpi), "DPI", cx))
                         .child(match_metric("Actual travel", format!("{:.2}", result.achieved), "cm/360°", cx)),
                 )
-                .child(note(format!(
-                    "Reference {:.2} cm/360° · travel error {error:+.2}%",
+                .child(note(crate::ui_format!(
+                    "Reference {:.2} cm/360° · travel error {error:+.2}%", "Эталон {:.2} см/360° · погрешность {error:+.2}%",
                     result.requested
                 )));
         } else {
@@ -670,14 +671,14 @@ impl AppView {
                     Button::new("turnscale-save")
                         .primary()
                         .compact()
-                        .label("Save & apply on launch")
+                        .label(crate::i18n::text("Save & apply on launch"))
                         .disabled(preview.is_none() || !readout.values_verified)
                         .on_click(cx.listener(|this, _, _, cx| this.save_turnscale(cx))),
                 )
                 .child(
                     Button::new("turnscale-close")
                         .compact()
-                        .label("Cancel")
+                        .label(crate::i18n::text("Cancel"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.turnscale = None;
                             cx.notify();
@@ -706,14 +707,14 @@ impl AppView {
                     h_flex()
                         .gap_2()
                         .flex_wrap()
-                        .child(note(format!(
-                            "Keep {dpi:.0} DPI · set in-game sensitivity to {formatted}"
+                        .child(note(crate::ui_format!(
+                            "Keep {dpi:.0} DPI · set in-game sensitivity to {formatted}", "Оставьте {dpi:.0} DPI и выставьте в игре чувствительность {formatted}"
                         )))
                         .child(
                             Button::new("turnscale-copy")
                                 .ghost()
                                 .compact()
-                                .label("Copy value")
+                                .label(crate::i18n::text("Copy value"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(
                                         formatted.clone(),

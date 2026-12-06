@@ -29,6 +29,8 @@ pub enum ThemeChoice {
     Dark,
     /// Matt dark shell with true-black surfaces, for OLED panels.
     Oled,
+    /// Neutral charcoal surfaces and a fixed white accent.
+    Monochrome,
     /// Matt light shell.
     Light,
     /// Wallpaper-derived accent ramp over the dark shell.
@@ -41,6 +43,7 @@ impl ThemeChoice {
             ThemeChoice::System => "System",
             ThemeChoice::Dark => "Dark",
             ThemeChoice::Oled => "OLED",
+            ThemeChoice::Monochrome => "Monochrome",
             ThemeChoice::Light => "Light",
             ThemeChoice::Dynamic => "Dynamic",
         }
@@ -481,6 +484,18 @@ fn dark_ramp(hue: f32, vibrancy: f32) -> (Hsla, Hsla, Hsla, Hsla, Hsla) {
 
 type SystemParams = (Option<(u8, u8, u8)>, f32, f32, Option<(u8, u8, u8)>);
 
+static MONOCHROME_LIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn monochrome_active() -> bool {
+    MONOCHROME_LIVE.load(Ordering::Relaxed)
+}
+
+fn set_monochrome(active: bool) {
+    if MONOCHROME_LIVE.swap(active, Ordering::Relaxed) != active {
+        crate::tray::refresh_appearance();
+    }
+}
+
 thread_local! {
     static SYSTEM_LIVE: std::cell::Cell<Option<SystemParams>> = const { std::cell::Cell::new(None) };
     static APPEARANCE_WATCHED: std::cell::RefCell<std::collections::HashSet<gpui_kit::WindowId>> =
@@ -506,7 +521,7 @@ fn watch_appearance(window: &mut Window) {
 ///
 /// `wallpaper_hex` is the sampled dominant color for Dynamic; `None` uses
 /// the fallback green. `vibrancy` is 0-200, 100 = as designed. `picked` is
-/// the user's accent override: it wins over every theme's own accent.
+/// the user's accent override for presets that allow coloured accents.
 pub fn apply_choice(
     choice: ThemeChoice,
     wallpaper_hex: Option<(u8, u8, u8)>,
@@ -517,6 +532,7 @@ pub fn apply_choice(
     cx: &mut App,
 ) {
     let mut window = window;
+    set_monochrome(choice == ThemeChoice::Monochrome);
     if let Some(w) = window.as_deref_mut() {
         watch_appearance(w);
     }
@@ -549,6 +565,7 @@ pub fn apply_choice(
         }
         ThemeChoice::Dark => paint_matt(false, MATT_ACCENT, vibrancy, picked, wallpaper_hex, cx),
         ThemeChoice::Oled => paint_oled(vibrancy, picked, cx),
+        ThemeChoice::Monochrome => Theme::update(cx, |theme| theme.colors = monochrome_palette()),
         ThemeChoice::Light => paint_matt(true, MATT_LIGHT_ACCENT, vibrancy, picked, wallpaper_hex, cx),
         ThemeChoice::System => unreachable!(),
     }
@@ -569,6 +586,7 @@ pub fn apply_custom_theme(
         watch_appearance(w);
     }
     SYSTEM_LIVE.set(None);
+    set_monochrome(false);
     let mode = if css.is_light { ThemeMode::Light } else { ThemeMode::Dark };
     Theme::change(mode, window, cx);
     paint_shared(
@@ -729,6 +747,63 @@ fn paint_oled(vibrancy: f32, picked: Option<(u8, u8, u8)>, cx: &mut App) {
     paint_shared(
         bg, sidebar, border, muted, muted_fg, fg, accent, accent_ink, cx,
     );
+}
+
+/// Colours which encode device diagnostics outside the component palette.
+/// RGB editor swatches and device images continue to display actual device colours.
+pub(crate) fn diagnostic_color(colour: Hsla) -> Hsla {
+    if !monochrome_active() {
+        return colour;
+    }
+    let (r, g, b) = hsl_to_rgb(colour.h * 360.0, colour.s, colour.l);
+    let gray = 0.50 + 0.48 * (0.299 * r + 0.587 * g + 0.114 * b);
+    Hsla { h: 0.0, s: 0.0, l: gray, a: colour.a }
+}
+
+/// List every Kit colour, including hover/press and status colours. The compiler
+/// then requires us to choose a neutral value if a future Kit adds a token.
+fn monochrome_palette() -> ThemeColor {
+    let gray = |value: u8| hsla(0.0, 0.0, f32::from(value) / 255.0);
+    macro_rules! palette {
+        ($($value:expr => [$($token:ident),+]),+ $(,)?) => {
+            ThemeColor { $($($token: $value,)+)+ }
+        };
+    }
+    palette! {
+        gray(17) => [background, tab_bar, table, list],
+        gray(22) => [sidebar, title_bar, status_bar, tab, list_even, table_even],
+        gray(31) => [accordion, group_box, muted, table_head, table_foot, list_head, popover,
+            description_list_label, tab_bar_segmented],
+        gray(40) => [button, secondary, button_secondary, list_hover, table_hover, sidebar_accent],
+        gray(49) => [button_hover, secondary_hover, button_secondary_hover, list_active, table_active,
+            tab_active, drop_target],
+        gray(60) => [button_active, secondary_active, button_secondary_active, border, sidebar_border,
+            table_row_border, status_bar_border, title_bar_border, chart_grid, window_border],
+        gray(86) => [input, skeleton, scrollbar_thumb, chart_bearish, chart_5],
+        gray(132) => [switch, scrollbar_thumb_hover, chart_4, red, blue],
+        gray(165) => [muted_foreground, tab_foreground, chart_3, chart_bullish, green, cyan],
+        gray(190) => [info_active, button_info_active, chart_2, magenta, yellow],
+        gray(204) => [info, button_info, success_active, button_success_active, link_active, blue_light,
+            red_light, primary_active, button_primary_active],
+        gray(218) => [info_hover, button_info_hover, success, button_success, warning_active,
+            button_warning_active, green_light, cyan_light],
+        gray(232) => [success_hover, button_success_hover, warning, button_warning, danger_active,
+            button_danger_active, primary_hover, button_primary_hover, magenta_light, yellow_light],
+        gray(243) => [foreground, group_box_foreground, sidebar_foreground, button_foreground,
+            button_secondary_foreground, secondary_foreground, popover_foreground,
+            description_list_label_foreground, table_head_foreground, table_foot_foreground,
+            warning_hover, button_warning_hover, danger, button_danger],
+        gray(255) => [primary, accent, button_primary, ring, caret, link, link_hover, drag_border,
+            list_active_border, table_active_border, sidebar_primary, progress_bar, slider_bar,
+            tab_active_foreground, sidebar_accent_foreground, chart_1, danger_hover, button_danger_hover],
+        gray(12) => [accent_foreground, primary_foreground, button_primary_foreground,
+            sidebar_primary_foreground, danger_foreground, button_danger_foreground,
+            warning_foreground, button_warning_foreground, success_foreground, button_success_foreground,
+            info_foreground, button_info_foreground, switch_thumb, slider_thumb],
+        Hsla { a: 0.24, ..gray(255) } => [selection],
+        Hsla { a: 0.55, ..gray(0) } => [overlay],
+        Hsla { a: 0.0, ..gray(0) } => [scrollbar],
+    }
 }
 
 /// WCAG relative luminance of a colour.
@@ -1168,6 +1243,27 @@ mod tests {
     fn default_accent_hue_is_green() {
         let (h, _, _) = MATT_ACCENT;
         assert!((130.0..150.0).contains(&h));
+    }
+
+    #[test]
+    fn monochrome_uses_white_accents_and_separates_controls_from_their_ink() {
+        let c = monochrome_palette();
+        assert_eq!(c.primary, rgb_to_hsla((255, 255, 255)));
+        assert_eq!(c.ring, c.primary);
+        assert_eq!(c.caret, c.primary);
+        for (ink, fill) in [
+            (c.foreground, c.background), (c.muted_foreground, c.group_box),
+            (c.primary_foreground, c.primary), (c.button_primary_foreground, c.button_primary_hover),
+            (c.danger_foreground, c.danger), (c.switch_thumb, c.switch),
+            (c.switch_thumb, c.primary), (c.slider_thumb, c.slider_bar),
+            (c.accent_foreground, c.accent), (c.list_active_border, c.list_active),
+        ] {
+            assert!(contrast(ink, fill) >= 4.5, "unreadable {ink:?} against {fill:?}");
+        }
+        for sample in [c.background, c.button_primary, c.chart_1, c.danger, c.warning,
+            c.success, c.info, c.green, c.red, c.blue, c.link, c.selection, c.switch, c.overlay] {
+            assert_eq!(sample.s, 0.0);
+        }
     }
 
     #[test]

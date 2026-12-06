@@ -271,7 +271,7 @@ async fn selection_trace(
 
 async fn review(hwnd: usize, handle: AnyWindowHandle, view: Entity<AppView>, out: PathBuf, cx: &mut AsyncApp) -> Result<()> {
     std::fs::create_dir_all(&out)?;
-    for (palette, name) in [(ThemeChoice::Dark, "dark"), (ThemeChoice::Light, "light")] {
+    for (palette, name) in [(ThemeChoice::Dark, "dark"), (ThemeChoice::Light, "light"), (ThemeChoice::Monochrome, "monochrome")] {
         cx.update_window(handle, |_, window, cx| {
             view.update(cx, |app, cx| {
                 app.settings.theme = palette;
@@ -459,13 +459,66 @@ async fn review(hwnd: usize, handle: AnyWindowHandle, view: Entity<AppView>, out
 #[::core::prelude::v1::test]
 #[ignore = "opens a native Windows render fixture and writes PNG frames"]
 fn native_windows_review() {
-    run_windows_review(false);
+    run_windows_review(Review::App);
 }
 
 #[::core::prelude::v1::test]
 #[ignore = "renders the local editors with a connected MAD60 HE; read-only"]
 fn native_mad60_review() {
-    run_windows_review(true);
+    run_windows_review(Review::Keyboard);
+}
+
+#[::core::prelude::v1::test]
+#[ignore = "captures the native monochrome settings UI and checks its rendered colours"]
+fn native_monochrome_review() {
+    run_windows_review(Review::Monochrome);
+}
+
+enum Review {
+    App,
+    Keyboard,
+    Monochrome,
+}
+
+async fn monochrome_review(
+    hwnd: usize, handle: AnyWindowHandle, view: Entity<AppView>, out: PathBuf, cx: &mut AsyncApp,
+) -> Result<()> {
+    std::fs::create_dir_all(&out)?;
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |app, cx| {
+            app.settings.theme = ThemeChoice::Monochrome;
+            app.set_page(Page::Settings, cx);
+        });
+        // A vivid stored override must not colour the neutral preset.
+        crate::theme::apply_choice(ThemeChoice::Monochrome, None, 100., 1., Some((0, 170, 255)), Some(window), cx);
+    })?;
+    let path = out.join("monochrome-settings.png");
+    still(hwnd, path.clone(), cx).await?;
+    let img = image::open(path)?.to_rgb8();
+    let (w, h) = img.dimensions();
+    // Exclude the OS frame, shadows and separate sidebar artwork.
+    let field = image::imageops::crop_imm(&img, w / 4, h / 8, w * 7 / 10, h * 3 / 4).to_image();
+    let mut dark = 0usize;
+    let mut bright = 0usize;
+    for pixel in field.pixels() {
+        let [r, g, b] = pixel.0;
+        let max = r.max(g).max(b);
+        let min = r.min(g).min(b);
+        dark += usize::from(max < 70);
+        bright += usize::from(min > 205);
+    }
+    let pixels = (field.width() * field.height()) as usize;
+    ensure!(dark > pixels / 2 && bright > 50, "missing neutral surfaces or bright controls");
+    // ClearType paints different RGB subpixels at glyph boundaries, even for
+    // pure white text. Average across those subpixels before testing visible
+    // UI colours. Large saturated controls or tinted surfaces still register.
+    let surface = image::imageops::resize(&field, field.width()/6, field.height()/6, image::imageops::FilterType::Triangle);
+    let tinted = surface.pixels().filter(|p| {
+        let [r, g, b] = p.0;
+        r.max(g).max(b) - r.min(g).min(b) > 16
+    }).count();
+    ensure!(tinted < 5, "{tinted} tinted patches in the monochrome settings");
+    Ok(())
 }
 
 async fn mad60_review(hwnd: usize, view: Entity<AppView>, out: PathBuf, cx: &mut AsyncApp) -> Result<()> {
@@ -502,7 +555,8 @@ async fn mad60_review(hwnd: usize, view: Entity<AppView>, out: PathBuf, cx: &mut
     Ok(())
 }
 
-fn run_windows_review(keyboard: bool) {
+fn run_windows_review(kind: Review) {
+    crate::i18n::set_language("ru");
     let output = std::env::var_os("OPENMOUSE_VISUAL_DIR")
         .map(PathBuf::from)
         .expect("set OPENMOUSE_VISUAL_DIR to the output directory");
@@ -532,7 +586,11 @@ fn run_windows_review(keyboard: bool) {
             })
             .unwrap();
         cx.spawn(async move |cx| {
-            let capture = if keyboard { mad60_review(hwnd, view, output, cx).await } else { review(hwnd, handle, view, output, cx).await };
+            let capture = match kind {
+                Review::App => review(hwnd, handle, view, output, cx).await,
+                Review::Keyboard => mad60_review(hwnd, view, output, cx).await,
+                Review::Monochrome => monochrome_review(hwnd, handle, view, output, cx).await,
+            };
             completed.replace(Some(capture));
             cx.update(|cx| cx.quit());
         })

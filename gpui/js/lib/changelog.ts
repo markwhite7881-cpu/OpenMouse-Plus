@@ -21,4 +21,13 @@ export interface ChangelogEntry {
   changes: ChangelogItem[];
 }
 
-export const CHANGELOG: ChangelogEntry[] = [];
+export const CHANGELOG: ChangelogEntry[] = [{
+  version: "1.4.1",
+  date: "2026-12-06",
+  changes: [
+    "New: First Windows release of OpenMouse Studio, based on OpenMouse Desktop 1.4.0.",
+    "New: Russian interface and a monochrome theme with white accents.",
+    "New: Automatic DPI matching from a reference game and local MADLIONS MAD60 HE configuration.",
+    "Improved: Installed game detection, device catalog and USB connection recovery.",
+  ],
+}];

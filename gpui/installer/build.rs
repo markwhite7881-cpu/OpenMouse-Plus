@@ -19,9 +19,9 @@ fn main() {
     {
         let mut res = winres::WindowsResource::new();
         res.set_icon("../assets/icon.ico");
-        res.set("ProductName", "OpenMouse Desktop Setup");
-        res.set("FileDescription", "OpenMouse Desktop Setup");
-        res.set("CompanyName", "OpenMouse Project");
+        res.set("ProductName", "OpenMouse Studio Setup");
+        res.set("FileDescription", "OpenMouse Studio Setup");
+        res.set("CompanyName", "OpenMouse Studio");
         if let Err(error) = res.compile() {
             println!("cargo:warning=could not embed the app icon: {error}");
         }
@@ -31,6 +31,8 @@ fn main() {
     // Overridable so a developer can point this at a differently-located
     // build without first `cargo build --release`-ing gpui/ into the
     // default spot (CI always uses the default: it builds gpui/ first).
+    println!("cargo:rerun-if-env-changed=OPENMOUSE_GPUI_EXE");
+    println!("cargo:rerun-if-env-changed=OPENMOUSE_GPUI_PDB");
     let app_exe = env::var("OPENMOUSE_GPUI_EXE")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from("../target/release/openmouse-gpui.exe"));

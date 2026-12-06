@@ -1,0 +1,254 @@
+_version: 2
+gpui_component:
+  Attachment:
+    Remove:
+      ru: "Удалить"
+    Retry:
+      ru: "Повторить"
+  Calendar:
+    week.0:
+      ru: "Вс"
+    week.1:
+      ru: "Пн"
+    week.2:
+      ru: "Вт"
+    week.3:
+      ru: "Ср"
+    week.4:
+      ru: "Чт"
+    week.5:
+      ru: "Пт"
+    week.6:
+      ru: "Сб"
+    month.January:
+      ru: "Январь"
+    month.February:
+      ru: "Февраль"
+    month.March:
+      ru: "Март"
+    month.April:
+      ru: "Апрель"
+    month.May:
+      ru: "Май"
+    month.June:
+      ru: "Июнь"
+    month.July:
+      ru: "Июль"
+    month.August:
+      ru: "Август"
+    month.September:
+      ru: "Сентябрь"
+    month.October:
+      ru: "Октябрь"
+    month.November:
+      ru: "Ноябрь"
+    month.December:
+      ru: "Декабрь"
+  DatePicker:
+    placeholder:
+      ru: "Выберите дату"
+    time:
+      ru: "Время"
+  Select:
+    placeholder:
+      ru: "Выберите вариант"
+  ComboBox:
+    placeholder:
+      ru: "Выберите вариант"
+    search_placeholder:
+      ru: "Поиск…"
+    empty:
+      ru: "Ничего не найдено"
+  DropdownButton:
+    more_options:
+      ru: "Другие параметры"
+  Dock:
+    Unnamed:
+      ru: "Без названия"
+    Close:
+      ru: "Закрыть"
+    Zoom In:
+      ru: "Увеличить"
+    Zoom Out:
+      ru: "Уменьшить"
+    Collapse:
+      ru: "Свернуть"
+    Expand:
+      ru: "Развернуть"
+  ColorPicker:
+    Palette:
+      ru: "Палитра"
+    HSLA:
+      ru: "HSLA"
+    Hue:
+      ru: "Тон"
+    Saturation:
+      ru: "Насыщенность"
+    Lightness:
+      ru: "Светлота"
+    Alpha:
+      ru: "Прозрачность"
+  Dialog:
+    ok:
+      ru: "ОК"
+    cancel:
+      ru: "Отмена"
+  Command:
+    placeholder:
+      ru: "Введите команду или поисковый запрос…"
+    empty:
+      ru: "Ничего не найдено."
+  List:
+    search_placeholder:
+      ru: "Поиск…"
+  Input:
+    Decrement:
+      ru: "Уменьшить"
+    Increment:
+      ru: "Увеличить"
+    Replace:
+      ru: "Заменить"
+    Replace All:
+      ru: "Заменить всё"
+    Cut:
+      ru: "Вырезать"
+    Copy:
+      ru: "Копировать"
+    Paste:
+      ru: "Вставить"
+    Select All:
+      ru: "Выделить всё"
+    Go to Definition:
+      ru: "Перейти к определению"
+    Show Code Actions:
+      ru: "Показать действия с кодом"
+  Settings:
+    search_placeholder:
+      ru: "Поиск…"
+    Reset All:
+      ru: "Сбросить всё"
+  Pagination:
+    previous:
+      ru: "Назад"
+    next:
+      ru: "Далее"
+  Carousel:
+    label:
+      ru: "Карусель"
+    previous:
+      ru: "Предыдущий слайд"
+    next:
+      ru: "Следующий слайд"
+    slide:
+      ru: "Слайд %{current} из %{total}"
+    pagination:
+      ru: "Навигация по слайдам"
+    go_to_slide:
+      ru: "Перейти к слайду %{current}"
+  Table:
+    SortBy:
+      ru: "Сортировать по столбцу «%{column}»"
+  Chart:
+    open:
+      ru: "Открытие"
+    high:
+      ru: "Максимум"
+    low:
+      ru: "Минимум"
+    close:
+      ru: "Закрытие"
+  Questionnaire:
+    progress:
+      ru: "Вопрос %{current} из %{total}"
+    previous:
+      ru: "Назад"
+    next:
+      ru: "Далее"
+    skip:
+      ru: "Пропустить"
+    submit:
+      ru: "Отправить"
+    error.required:
+      ru: "Выберите ответ, чтобы продолжить."
+    error.optional:
+      ru: "Выберите ответ или пропустите вопрос."
+  Speech:
+    Start:
+      ru: "Диктовать"
+    Stop:
+      ru: "Остановить диктовку"
+    Unavailable:
+      ru: "Диктовка недоступна"
+  Diff:
+    BinaryChanges:
+      ru: "Двоичный файл изменён"
+    NoTextChanges:
+      ru: "В этом изменении нет текстовых правок"
+    NoChanges:
+      ru: "Изменений нет"
+    EmptyFile:
+      ru: "Пустой файл"
+    AddedFile:
+      ru: "Файл добавлен"
+    DeletedFile:
+      ru: "Файл удалён"
+    RenamedFile:
+      ru: "Переименован"
+    CopiedFile:
+      ru: "Скопирован"
+    HiddenLines:
+      ru: "Строк вне изменений: %{count}"
+    ExpandAbove:
+      ru: "Показать строки выше: %{count}"
+    ExpandBelow:
+      ru: "Показать строки ниже: %{count}"
+    CollapseFile:
+      ru: "Свернуть %{name}"
+    ExpandFile:
+      ru: "Развернуть %{name}"
+    AddAnnotation:
+      ru: "Добавить комментарий к строке %{line}"
+    ConflictedFile:
+      ru: "Конфликты"
+    CurrentChange:
+      ru: "Текущее изменение"
+    IncomingChange:
+      ru: "Входящее изменение"
+    BaseChange:
+      ru: "Общий предок"
+    AcceptCurrent:
+      ru: "Принять текущее"
+    AcceptIncoming:
+      ru: "Принять входящее"
+    AcceptBoth:
+      ru: "Принять оба"
+    AcceptedCurrent:
+      ru: "Текущее изменение принято"
+    AcceptedIncoming:
+      ru: "Входящее изменение принято"
+    AcceptedBoth:
+      ru: "Оба изменения приняты"
+    UndoResolution:
+      ru: "Отменить"
+    Original:
+      ru: "Исходный"
+    Modified:
+      ru: "Изменённый"
+    ExpandLines:
+      ru: "Показать неизменённые строки: %{count}"
+    SourceLine:
+      ru: "%{side}, строка %{line}"
+    AddedLine:
+      ru: "%{side}, строка %{line} добавлена"
+    RemovedLine:
+      ru: "%{side}, строка %{line} удалена"
+    UnchangedLines:
+      ru: "Неизменённых строк: %{count}"
+    SelectLine:
+      ru: "Выбрать строку %{line} в версии «%{side}»"
+    NoNewline:
+      ru: "Нет перевода строки в конце файла"
+    Viewer:
+      ru: "Изменения в файле %{name}"
+    ViewerFiles:
+      ru: "Изменения в файлах: %{count}"

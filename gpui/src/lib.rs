@@ -40,3 +40,9 @@ mod write_safety;
 pub mod rescue_hotkey;
 #[cfg(windows)]
 mod wallpaper_win;
+
+pub mod i18n;
+mod i18n_app;
+mod i18n_device;
+
+rust_i18n::i18n!("locales", fallback = "en");

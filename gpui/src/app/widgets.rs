@@ -2,6 +2,12 @@
 
 use super::*;
 
+/// Translates captions at presentation time, keeping raw device settings and saved IDs intact.
+pub(crate) fn ui_text(value: impl Into<SharedString>) -> SharedString {
+    let value = value.into();
+    if crate::i18n::russian() { crate::i18n::tr(value.as_ref()).into() } else { value }
+}
+
 /// A small status badge: a faint accent-tinted pill with an accent dot and the
 /// theme's own text colour. (The toolkit's `Tag::success()` is a fixed green
 /// that ignores the palette and reads poorly on the Dynamic theme; coloured
@@ -20,7 +26,7 @@ pub(super) fn accent_badge(text: impl Into<SharedString>, accent: Hsla, ink: Hsl
         .bg(Hsla { a: 0.12, ..accent })
         .text_color(ink)
         .child(div().size(px(6.)).flex_none().rounded_full().bg(accent))
-        .child(text.into())
+        .child(ui_text(text))
 }
 
 /// The track a row of chips sits in, so they read as one control.
@@ -85,9 +91,10 @@ impl AppView {
         if tile.keyboard && tile.key.eq_ignore_ascii_case("373b:105d") && tile.art.is_none() {
             // An offline outline of the actual 61-key ANSI layout.
             let unit = side / 16.0;
+            let (case, cap) = if crate::theme::monochrome_active() { (0x353535, 0xe2e2e2) } else { (0x32353b, 0xe0e2e5) };
             let mut board = div().absolute().top(px((side - unit * 5.4) / 2.0))
                 .left(px(unit * 0.3)).w(px(unit * 15.4)).h(px(unit * 5.4))
-                .rounded(px(unit * 0.22)).bg(rgb(0x32353b));
+                .rounded(px(unit * 0.22)).bg(rgb(case));
             for (row, widths) in [
                 &[1.,1.,1.,1.,1.,1.,1.,1.,1.,1.,1.,1.,1.,2.][..],
                 &[1.5,1.,1.,1.,1.,1.,1.,1.,1.,1.,1.,1.,1.,1.5],
@@ -98,7 +105,7 @@ impl AppView {
                 let mut x = 0.24;
                 for width in *widths {
                     board = board.child(div().absolute().left(px(x * unit)).top(px((row as f32 + 0.24) * unit))
-                        .w(px((width - 0.08) * unit)).h(px(unit * 0.9)).rounded(px(unit * 0.12)).bg(rgb(0xe0e2e5)));
+                        .w(px((width - 0.08) * unit)).h(px(unit * 0.9)).rounded(px(unit * 0.12)).bg(rgb(cap)));
                     x += width;
                 }
             }
@@ -135,6 +142,18 @@ impl AppView {
 
     /// Selectable pill used for the page's option lists.
     pub(super) fn chip(
+        &self,
+        id: String,
+        label: String,
+        selected: bool,
+        cx: &mut Context<Self>,
+        on_click: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        self.named_chip(id, crate::i18n::tr(&label), selected, cx, on_click)
+    }
+
+    /// Renders a device or user-supplied display name without interpreting it as UI copy.
+    pub(super) fn named_chip(
         &self,
         id: String,
         label: String,

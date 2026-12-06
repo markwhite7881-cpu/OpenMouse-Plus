@@ -1,14 +1,15 @@
 //! Per-user install location and shortcut paths - no admin rights needed
 //! anywhere in this crate.
 
+use crate::language::text;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-pub const APP_DISPLAY_NAME: &str = "OpenMouse Desktop";
+pub const APP_DISPLAY_NAME: &str = "OpenMouse Studio";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const UNINSTALL_EXE_NAME: &str = "openmouse-uninstaller.exe";
+pub const UNINSTALL_EXE_NAME: &str = "openmouse-studio-uninstaller.exe";
 
-/// `%LOCALAPPDATA%\Programs\OpenMouse Desktop` on Windows.
+/// `%LOCALAPPDATA%\Programs\OpenMouse Studio` on Windows.
 pub fn default_install_dir() -> PathBuf {
     dirs::data_local_dir()
         .unwrap_or_else(std::env::temp_dir)
@@ -29,22 +30,18 @@ pub fn install_dir() -> PathBuf {
     dir.get_or_insert_with(|| crate::registry::installed_location().unwrap_or_else(default_install_dir)).clone()
 }
 
-/// Installs into `parent`, always in a folder of the app's own: uninstalling
-/// deletes the install folder whole, so it must never be one shared with
-/// anything else (picking D:/Apps must not wipe D:/Apps).
+/// Installs into a dedicated child of the selected folder.
 pub fn choose_install_dir(parent: &Path) -> Result<PathBuf, String> {
     let dir = own_folder(parent);
-    holds_only_our_files(&dir).map_err(|why| format!("{why} Pick another folder."))?;
+    holds_only_our_files(&dir).map_err(|why| format!("{why} {}", text("Pick another folder.", "Выбери другую папку.")))?;
     *INSTALL_DIR.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir.clone());
     Ok(dir)
 }
 
-/// New, empty, or an earlier copy of the app: the only folders the uninstaller
-/// may later delete whole. A folder that merely has the app's name is not enough,
-/// and one that can't be read through to the end is refused too.
+/// Accept a new or empty folder, or a previous installation of Studio.
 fn holds_only_our_files(dir: &Path) -> Result<(), String> {
-    let ours = [crate::payload::APP_EXE_NAME, crate::payload::APP_PDB_NAME, UNINSTALL_EXE_NAME, "openmouse-gpui.exe"];
-    let unreadable = |e: std::io::Error| format!("{} can't be read: {e}.", dir.display());
+    let ours = [crate::payload::APP_EXE_NAME, crate::payload::APP_PDB_NAME, UNINSTALL_EXE_NAME];
+    let unreadable = |e: std::io::Error| format!("{} {}: {e}", text("Could not read folder", "Не удалось прочитать папку"), dir.display());
     let entries = match std::fs::read_dir(dir) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         other => other.map_err(unreadable)?,
@@ -54,7 +51,7 @@ fn holds_only_our_files(dir: &Path) -> Result<(), String> {
         let is_file = entry.file_type().map_err(unreadable)?.is_file();
         let name = entry.file_name();
         if !is_file || !ours.iter().any(|ours| name.to_string_lossy().eq_ignore_ascii_case(ours)) {
-            return Err(format!("{} already has other files in it.", dir.display()));
+            return Err(format!("{} {}", text("This folder already contains other files:", "В этой папке уже есть другие файлы:"), dir.display()));
         }
     }
     Ok(())
@@ -80,14 +77,13 @@ pub fn uninstaller_exe_path() -> PathBuf {
     install_dir().join(UNINSTALL_EXE_NAME)
 }
 
-/// What the app keeps between runs: settings, game profiles, themes and custom
-/// games under `%APPDATA%\openmouse`; logs, caches and downloaded updates under
-/// `%LOCALAPPDATA%\openmouse`. Must match the folders the app itself uses.
+/// Only Studio’s downloaded updates are disposable. Both editions use the
+/// same profile and device settings directories.
 pub fn data_dirs() -> Vec<PathBuf> {
-    [dirs::config_dir(), dirs::data_local_dir()].into_iter().flatten().map(|dir| dir.join("openmouse")).collect()
+    dirs::data_local_dir().into_iter().map(|dir| dir.join("openmouse-studio/updates")).collect()
 }
 
-/// `%APPDATA%\Microsoft\Windows\Start Menu\Programs\OpenMouse Desktop.lnk`.
+/// The per-user Start Menu shortcut.
 pub fn start_menu_shortcut_path() -> Option<PathBuf> {
     dirs::data_dir().map(|appdata| {
         appdata
@@ -110,9 +106,19 @@ mod tests {
     #[test]
     fn a_picked_folder_gets_its_own_subfolder() {
         assert_eq!(own_folder(Path::new("D:/Apps")), Path::new("D:/Apps").join(APP_DISPLAY_NAME));
-        assert_eq!(own_folder(Path::new("D:/Apps/openmouse desktop")), Path::new("D:/Apps/openmouse desktop"));
+        assert_eq!(own_folder(Path::new("D:/Apps/openmouse studio")), Path::new("D:/Apps/openmouse studio"));
         // A drive root too: never the root itself.
         assert_eq!(own_folder(Path::new("D:/")), Path::new("D:/").join(APP_DISPLAY_NAME));
+    }
+
+    #[test]
+    fn setup_and_uninstall_keep_studio_separate_from_upstream() {
+        assert_eq!(crate::payload::APP_EXE_NAME, "OpenMouse Studio.exe");
+        assert_eq!(own_folder(Path::new("D:/Apps/OpenMouse Desktop")),
+                   Path::new("D:/Apps/OpenMouse Desktop/OpenMouse Studio"));
+        for dir in data_dirs() {
+            assert!(dir.ends_with("openmouse-studio/updates"));
+        }
     }
 
     #[test]

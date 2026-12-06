@@ -120,14 +120,14 @@ impl Progress {
         } else {
             "waiting"
         };
-        format!(
+        crate::i18n::tr(&format!(
             "Game window {window} · selected mouse {mouse} · {} frames · {} turn pairs · {} estimated rotations · {}/{} consistent",
             self.capture.frames, self.capture.pairs, self.rotations, self.consistent.min(REQUIRED), REQUIRED
-        )
+        ))
     }
 
     pub(crate) fn guidance(self) -> &'static str {
-        if !self.saw_window {
+        crate::i18n::text(if !self.saw_window {
             "Bring the game to the foreground. If the window still shows as waiting, check the executable selected in Games."
         } else if !self.capture.mouse {
             "Move the selected mouse in the game. Check that this profile uses the mouse you are playing with."
@@ -141,11 +141,11 @@ impl Progress {
             "To confirm the result, make a short horizontal turn with a brief stop before and after it. Try both directions at different speeds."
         } else {
             "Repeat short left and right turns at different speeds. Stay at hip fire and keep the sensitivity and DPI fixed."
-        }
+        })
     }
 
     fn timeout(self) -> String {
-        format!("Measurement timed out. {}", self.guidance())
+        crate::i18n::tr(&format!("Measurement timed out. {}", self.guidance()))
     }
 }
 

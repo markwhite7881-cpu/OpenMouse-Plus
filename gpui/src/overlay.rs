@@ -38,18 +38,18 @@ impl Render for OverlayView {
             match &self.kind {
                 OverlayKind::Message { text, error } => {
                     let accent = if *error { cx.theme().danger } else { cx.theme().primary };
-                    (IconName::Bell, accent, text.clone(), None, None)
+                    (IconName::Bell, accent, crate::i18n::tr(text), None, None)
                 }
                 OverlayKind::Battery { device, percent } => {
                     let critical = *percent <= 15;
-                    let accent: Hsla = if critical { rgb(0xef4444).into() } else { rgb(0xf59e0b).into() };
+                    let accent = crate::theme::diagnostic_color(rgb(if critical { 0xef4444 } else { 0xf59e0b }).into());
                     let heading = if critical { "Critical battery" } else { "Low battery" };
                     let hint = if critical { "Plug in now" } else { "Plug in soon" };
                     (
                         IconName::BatteryLow,
                         accent,
-                        heading.to_string(),
-                        Some(format!("{device} · {hint}")),
+                        crate::i18n::tr(heading),
+                        Some(format!("{device} · {}", crate::i18n::tr(hint))),
                         Some(format!("{percent}%")),
                     )
                 }
@@ -182,7 +182,7 @@ fn show_kind(
     };
     let handle = cx
         .open_window(options, move |window, cx| {
-            window.set_window_title("OpenMouse Notification");
+            window.set_window_title(crate::i18n::text("OpenMouse Notification"));
             cx.new(|_| OverlayView { kind })
         })
         .ok()?;

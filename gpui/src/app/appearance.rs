@@ -2,14 +2,12 @@
 
 use super::*;
 
-/// Theme swatches in Settings, in display order. Narrows the web app's seven
-/// presets to the five in scope: System follow + Matt dark + OLED dark +
-/// Matt light + Dynamic. (Emerald/Violet/Ice/Mono + custom CSS stay web-only
-/// for now.)
-pub(super) const THEME_CHOICES: [ThemeChoice; 5] = [
+/// Built-in theme presets in Settings display order.
+pub(super) const THEME_CHOICES: [ThemeChoice; 6] = [
     ThemeChoice::System,
     ThemeChoice::Dark,
     ThemeChoice::Oled,
+    ThemeChoice::Monochrome,
     ThemeChoice::Light,
     ThemeChoice::Dynamic,
 ];

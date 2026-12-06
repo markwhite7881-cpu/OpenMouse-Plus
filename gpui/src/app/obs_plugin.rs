@@ -1,6 +1,7 @@
 //! The OBS overlay plugin: which mouse it shows, and its settings page. The
 //! server and the page OBS loads are in `crate::obs`.
 
+use crate::app::widgets::ui_text;
 use super::*;
 use super::settings_page::{settings_card, settings_divider, ROW_INDENT};
 
@@ -99,10 +100,10 @@ impl AppView {
         match self.obs.start() {
             Ok(()) => self.refresh_obs(),
             Err(error) => {
-                self.obs_error = Some(format!(
-                    "Could not start the overlay on port {}: {error}. Is another OpenMouse already running?",
+                self.obs_error = Some(crate::ui_format!(
+                    "Could not start the overlay on port {}: {error}. Is another OpenMouse already running?", "Не удалось запустить оверлей на порту {}: {error}. Возможно, уже открыт другой экземпляр OpenMouse.",
                     crate::obs::PORT
-                ));
+                , error = crate::i18n::tr(&error.to_string())));
             }
         }
     }
@@ -144,7 +145,7 @@ impl AppView {
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
         let s = &self.settings;
-        let note = |text: &str| div().pl(px(ROW_INDENT)).text_xs().text_color(muted).child(text.to_string());
+        let note = |text: &str| div().pl(px(ROW_INDENT)).text_xs().text_color(muted).child(ui_text(text.to_string()));
         card = card.child(self.render_switch_row(
             "obs-switch",
             IconName::MonitorPlay,
@@ -160,8 +161,8 @@ impl AppView {
         let preview = self.obs_snapshot();
         let readout: Vec<String> = [
             preview.dpi.filter(|_| s.obs_show_dpi).map(|d| format!("{d:.0} DPI")),
-            preview.polling_hz.filter(|_| s.obs_show_polling).map(|hz| format!("{hz:.0} Hz")),
-            preview.battery.filter(|_| s.obs_show_battery).map(|b| format!("{b:.0}% battery")),
+            preview.polling_hz.filter(|_| s.obs_show_polling).map(|hz| crate::ui_format!("{hz:.0} Hz", "{hz:.0} Гц")),
+            preview.battery.filter(|_| s.obs_show_battery).map(|b| crate::ui_format!("{b:.0}% battery", "заряд {b:.0}%")),
         ]
         .into_iter()
         .flatten()
@@ -201,7 +202,7 @@ impl AppView {
                     .truncate()
                     .child(url),
             )
-            .child(Button::new("obs-copy").compact().icon(IconName::Copy).label("Copy").on_click(cx.listener(
+            .child(Button::new("obs-copy").compact().icon(IconName::Copy).label(crate::i18n::text("Copy")).on_click(cx.listener(
                 move |this, _, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
                     this.show_toast("Overlay address copied.", false, cx);
@@ -211,22 +212,20 @@ impl AppView {
                 Button::new("obs-open")
                     .compact()
                     .icon(IconName::ExternalLink)
-                    .label("Preview")
+                    .label(crate::i18n::text("Preview"))
                     .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&opened))),
             );
 
         card = card
             .child(settings_divider(cx))
-            .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(fg).child("Theme"))
+            .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(fg).child(crate::i18n::text("Theme")))
             .child(h_flex().child(themes))
-            .child(div().text_xs().text_color(muted).child(
-                "The overlay changes within a second. A source can have its own with ?theme=minimal on its address.",
-            ))
+            .child(div().text_xs().text_color(muted).child(crate::i18n::text("The overlay changes within a second. A source can have its own with ?theme=minimal on its address.")))
             .child(settings_divider(cx))
-            .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(fg).child("Add it to OBS"))
+            .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(fg).child(crate::i18n::text("Add it to OBS")))
             .child(address)
             .child(note("1. In your scene, add a source: + then Browser."))
-            .child(note(&format!("2. Paste the address. For this theme, set the width to {width} and the height to {height}.")))
+            .child(note(&crate::ui_format!("2. Paste the address. For this theme, set the width to {width} and the height to {height}.", "2. Вставьте адрес. Для этой темы укажите ширину {width} и высоту {height}.")))
             .child(note("For the sharpest picture, resize it here with the width and height, in the same proportion, and leave it unscaled in the scene."))
             .child(note("3. Leave “Shutdown source when not visible” off, so it stays live."))
             .child(settings_divider(cx));
@@ -241,7 +240,7 @@ impl AppView {
         }
         card.child(settings_divider(cx)).child(
             settings_card(cx)
-                .child(div().text_xs().text_color(muted).child("Showing now"))
+                .child(div().text_xs().text_color(muted).child(crate::i18n::text("Showing now")))
                 .child(
                     div()
                         .text_sm()

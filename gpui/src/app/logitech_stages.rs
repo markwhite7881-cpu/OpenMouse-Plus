@@ -2,6 +2,7 @@
 //! the website's DPI card: a row per slot with a tick box, the starting-stage
 //! button, the value and a slider. Edits are saved a moment after they stop.
 
+use crate::app::widgets::ui_text;
 use super::*;
 use super::widgets::panel;
 use crate::hid::OnboardProfile;
@@ -308,11 +309,11 @@ impl AppView {
         let header = h_flex()
             .justify_between()
             .items_center()
-            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Sensitivity (DPI)"))
+            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::text("Sensitivity (DPI)")))
             .child(
                 h_flex()
                     .gap_2()
-                    .child(div().text_xs().text_color(muted).child("Slots in use"))
+                    .child(div().text_xs().text_color(muted).child(crate::i18n::text("Slots in use")))
                     .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(format!("{used} / {MOST}"))),
             );
 
@@ -375,7 +376,7 @@ impl AppView {
                         }))
                         .child(Input::new(input).small().disabled(busy))
                     }
-                    None => cell.justify_center().text_sm().text_color(muted).child("Off"),
+                    None => cell.justify_center().text_sm().text_color(muted).child(crate::i18n::text("Off")),
                 }
             };
             let slider = |y_axis: bool| {
@@ -393,7 +394,7 @@ impl AppView {
                     .compact()
                     .ghost()
                     .icon(if linked { IconName::Link2 } else { IconName::Unlink2 })
-                    .tooltip(if linked { "X and Y move together" } else { "X and Y are set separately" })
+                    .tooltip(ui_text(if linked { "X and Y move together" } else { "X and Y are set separately" }))
                     .disabled(!on || busy)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if linked {
@@ -422,9 +423,7 @@ impl AppView {
                     .child(sliders),
             );
         }
-        Some(card.child(div().text_xs().text_color(muted).child(
-            "Saved to this onboard profile a moment after you stop. The highlighted number is the stage the mouse starts on.",
-        )))
+        Some(card.child(div().text_xs().text_color(muted).child(crate::i18n::text("Saved to this onboard profile a moment after you stop. The highlighted number is the stage the mouse starts on."))))
     }
 }
 

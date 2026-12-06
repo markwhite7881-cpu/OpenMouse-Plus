@@ -3,6 +3,7 @@
 //! Each section is a heading over its own card, and each setting in a card is a
 //! row: icon, title and description, then the control.
 
+use crate::app::widgets::ui_text;
 use super::*;
 
 /// Lines secondary controls up with the row's label.
@@ -14,8 +15,8 @@ pub(super) fn page_heading(title: &'static str, description: &'static str, cx: &
         .flex_col()
         .min_w_0()
         .gap_1()
-        .child(div().text_size(px(28.)).font_weight(FontWeight::SEMIBOLD).text_color(cx.theme().foreground).child(title))
-        .child(div().text_sm().text_color(cx.theme().muted_foreground).child(description))
+        .child(div().text_size(px(28.)).font_weight(FontWeight::SEMIBOLD).text_color(cx.theme().foreground).child(ui_text(title)))
+        .child(div().text_sm().text_color(cx.theme().muted_foreground).child(ui_text(description)))
 }
 
 /// The bordered surface that holds one section's settings.
@@ -60,9 +61,9 @@ fn settings_row(icon: IconName, title: &'static str, description: impl Into<Shar
                         .text_sm()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(cx.theme().foreground)
-                        .child(title),
+                        .child(ui_text(title)),
                 )
-                .child(div().text_xs().text_color(cx.theme().muted_foreground).child(description)),
+                .child(div().text_xs().text_color(cx.theme().muted_foreground).child(ui_text(description))),
         )
 }
 
@@ -183,7 +184,7 @@ impl AppView {
             .flex()
             .flex_col()
             .child(row)
-            .children(error.map(|error| div().pl(px(ROW_INDENT)).text_xs().text_color(cx.theme().danger).child(error)))
+            .children(error.map(|error| div().pl(px(ROW_INDENT)).text_xs().text_color(cx.theme().danger).child(ui_text(error))))
             .into_any_element()
     }
 
@@ -197,7 +198,7 @@ impl AppView {
                 .position(|choice| *choice == self.settings.theme)
         };
         let show_vibrancy = self.settings.custom_theme.is_none() && self.settings.theme == ThemeChoice::Dynamic;
-        let themes = RadioGroup::horizontal("theme-choice")
+        let themes = RadioGroup::horizontal("theme-choice").flex_wrap()
             .children(THEME_CHOICES.into_iter().map(|choice| {
                 let description = match choice {
                     ThemeChoice::System => {
@@ -212,10 +213,11 @@ impl AppView {
                     ThemeChoice::Dark => "Dark surfaces",
                     ThemeChoice::Oled => "True black",
                     ThemeChoice::Light => "Bright, clear",
+                    ThemeChoice::Monochrome => "White accents",
                     ThemeChoice::Dynamic => "From wallpaper",
                 };
                 Radio::new(choice.label())
-                    .label(choice.label())
+                    .label(ui_text(choice.label()))
                     .flex_1()
                     .min_w(px(106.))
                     .px_2p5()
@@ -234,7 +236,7 @@ impl AppView {
                         div()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child(description),
+                            .child(ui_text(description)),
                     )
             }))
             .selected_index(selected)
@@ -246,7 +248,7 @@ impl AppView {
         let reset = self.settings.accent.is_some().then(|| {
             Button::new("accent-reset")
                 .compact()
-                .label("Reset")
+                .label(crate::i18n::text("Reset"))
                 .on_click(cx.listener(|this, _, window, cx| this.set_accent(None, window, cx)))
         });
         let blur = Switch::new("background-blur")
@@ -269,7 +271,7 @@ impl AppView {
                     .find(|t| t.theme.id == id)
                     .map(|t| t.theme.name.clone())
                     .unwrap_or_else(|| id.to_string());
-                format!("Active CSS theme: {name}")
+                crate::ui_format!("Active CSS theme: {name}", "Текущая CSS-тема: {name}")
             }
             None => "Install community CSS themes or drop your own .css files in the themes folder.".to_string(),
         };
@@ -282,7 +284,7 @@ impl AppView {
                     .child(
                         Button::new("open-theme-marketplace")
                             .compact()
-                            .label("Browse themes")
+                            .label(crate::i18n::text("Browse themes"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.marketplace_tab = plugins_page::MarketplaceTab::Themes;
                                 this.plugin_open = None;
@@ -291,6 +293,7 @@ impl AppView {
                             })),
                     )),
             )
+            .when(self.settings.custom_theme.is_some() || self.settings.theme != ThemeChoice::Monochrome, |card| card
             .child(self.motion.decoration(settings_divider(cx)))
             .child(self.motion.row(
                 settings_row(
@@ -301,7 +304,7 @@ impl AppView {
                 )
                 .children(reset)),
             )
-            .child(self.motion.row(div().pl(px(ROW_INDENT)).child(accents)))
+            .child(self.motion.row(div().pl(px(ROW_INDENT)).child(accents))))
             .child(self.motion.decoration(settings_divider(cx)))
             .child(self.motion.row(self.render_effect_slider(
                 IconName::Droplets,
@@ -340,7 +343,20 @@ impl AppView {
     }
 
     fn render_general_card(&self, cx: &mut Context<Self>) -> Div {
+        let language = RadioGroup::horizontal("interface-language")
+            .child(Radio::new("language-ru").label("Русский"))
+            .child(Radio::new("language-en").label("English"))
+            .selected_index(Some(if crate::i18n::russian() { 0 } else { 1 }))
+            .on_click(cx.listener(|this, index: &usize, _, cx| {
+                this.settings.language = if *index == 0 { "ru".into() } else { "en".into() };
+                crate::i18n::set_language(&this.settings.language);
+                crate::tray::refresh_language();
+                this.settings.save();
+                cx.refresh_windows();
+            }));
         let card = self.motion_card(cx)
+            .child(self.motion.row(settings_row(IconName::Settings, crate::i18n::text("Language"), crate::i18n::text("Interface language"), cx).child(language)))
+            .child(self.motion.decoration(settings_divider(cx)))
             .child(self.motion.row(self.render_switch_row(
                 "startup-switch",
                 IconName::Power,
@@ -420,7 +436,7 @@ impl AppView {
                 .children(crate::tray::TrayBatteryTheme::ALL.into_iter().map(|theme| {
                     let active = theme == self.settings.tray_battery_theme;
                     Radio::new(theme.as_str())
-                        .label(theme.label())
+                        .label(ui_text(theme.label()))
                         .flex_1()
                         .min_w(rems(7.))
                         .p_3()
@@ -432,7 +448,7 @@ impl AppView {
                             div()
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
-                                .child(theme.description()),
+                                .child(ui_text(theme.description())),
                         )
                 }))
                 .selected_index(selected)
@@ -484,7 +500,7 @@ impl AppView {
             }
             let test = Button::new("test-low-battery")
                 .compact()
-                .label("Test")
+                .label(crate::i18n::text("Test"))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let name = this
                         .active_battery_mouse_name()
@@ -564,7 +580,7 @@ impl AppView {
 
     /// The logs folder, with a button that opens it.
     fn render_troubleshooting_card(&self, cx: &mut Context<Self>) -> Div {
-        let open = Button::new("open-logs").compact().label("Open folder").on_click(cx.listener(
+        let open = Button::new("open-logs").compact().label(crate::i18n::text("Open folder")).on_click(cx.listener(
             |this, _, _, cx| match crate::logging::dir().filter(|dir| std::fs::create_dir_all(dir).is_ok()) {
                 Some(dir) => cx.open_with_system(&dir),
                 None => this.show_toast("Couldn't open the logs folder.", true, cx),
@@ -602,7 +618,7 @@ impl AppView {
                     .gap_6()
                     .child(self.motion.row(page_heading("Settings", "Appearance, device behavior and notifications.", cx)))
                     .children(sections.into_iter().map(|(title, card)| {
-                        let heading = div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(cx.theme().foreground).child(title);
+                        let heading = div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(cx.theme().foreground).child(ui_text(title));
                         settings_section(self.motion.row(heading), card)
                     })),
             )
@@ -627,7 +643,7 @@ impl AppView {
             .font_family(cx.theme().mono_font_family.clone())
             .text_xs()
             .text_color(cx.theme().foreground)
-            .child(value_text);
+            .child(ui_text(value_text));
         div()
             .flex()
             .flex_col()

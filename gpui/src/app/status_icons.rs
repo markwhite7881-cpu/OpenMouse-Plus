@@ -1,5 +1,6 @@
 //! How a device is connected and how full its battery is, as small pictures.
 
+use crate::app::widgets::ui_text;
 use super::*;
 
 /// At or below these, the battery is shown as a warning, then as nearly empty.
@@ -21,7 +22,7 @@ pub(super) fn battery(percent: f64, charging: bool, cx: &App) -> Div {
         (IconName::BatteryFull, 0x4ade80, 0x15803d)
     };
     // Bright ink on a dark theme, deep ink on a light one.
-    let ink: Hsla = rgb(if cx.theme().background.l < 0.5 { on_dark } else { on_light }).into();
+    let ink = crate::theme::diagnostic_color(rgb(if cx.theme().background.l < 0.5 { on_dark } else { on_light }).into());
     h_flex()
         .items_center()
         .gap_1p5()
@@ -50,5 +51,5 @@ pub(super) fn connection(kind: &str, cx: &App) -> Div {
         .items_center()
         .gap_1()
         .child(Icon::new(icon).size(px(14.)).text_color(cx.theme().muted_foreground))
-        .child(kind.to_string())
+        .child(ui_text(kind.to_string()))
 }

@@ -4514,7 +4514,7 @@ dependencies = [
 
 [[package]]
 name = "openmouse-gpui"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -4533,6 +4533,7 @@ dependencies = [
  "raw-window-handle",
  "roxmltree 0.21.1",
  "rquickjs",
+ "rust-i18n",
  "serde",
  "serde_json",
  "sysinfo 0.39.6",

@@ -2,6 +2,7 @@
 //! assign to the picked one, and its light with a full colour picker. The
 //! controls come from `js/keychron-controls.ts`.
 
+use crate::app::widgets::ui_text;
 use super::*;
 use crate::hid::{ControlSpec, Section};
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
@@ -132,7 +133,7 @@ impl AppView {
         col = col.child(self.render_receiver_buttons(sections, cx));
         if let Some(lights) = sections.iter().find(|s| s.title == "Receiver lighting") {
             let mut card = panel(cx).child(
-                div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(cx.theme().foreground).child("Receiver lighting"),
+                div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(cx.theme().foreground).child(crate::i18n::text("Receiver lighting")),
             );
             for (i, control) in lights.controls.iter().enumerate() {
                 if i > 0 {
@@ -143,7 +144,7 @@ impl AppView {
                         h_flex()
                             .items_center()
                             .justify_between()
-                            .child(div().text_sm().text_color(cx.theme().foreground).child("Colour"))
+                            .child(div().text_sm().text_color(cx.theme().foreground).child(crate::i18n::text("Colour")))
                             .child(ColorPicker::new(state)),
                     ),
                     _ => card.child(self.render_control(control, cx)),
@@ -156,13 +157,13 @@ impl AppView {
                 h_flex().child(
                     Button::new("receiver-refresh")
                         .compact()
-                        .label("Refresh receiver")
+                        .label(crate::i18n::text("Refresh receiver"))
                         .on_click(cx.listener(move |this, _, _, cx| this.connect_tile(&key, true, cx))),
                 ),
             );
         }
         if let Some(error) = &self.devices.write_error {
-            col = col.child(div().text_sm().text_color(cx.theme().danger).child(format!("Could not apply: {error}")));
+            col = col.child(div().text_sm().text_color(cx.theme().danger).child(crate::ui_format!("Could not apply: {error}", "Не удалось применить: {error}", error = crate::i18n::tr(&error.to_string()))));
         }
         col.into_any_element()
     }
@@ -207,7 +208,7 @@ impl AppView {
                     this.receiver.heard = None;
                     cx.notify();
                 }))
-                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(button.label.clone()))
+                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(ui_text(button.label.clone())))
                 .child(div().text_xs().text_color(muted).truncate().child(action.trim_start_matches(KEY_PREFIX).to_string()));
             let side = &mut sides[i % 2];
             *side = std::mem::replace(side, div()).child(tile);
@@ -234,7 +235,7 @@ impl AppView {
                 div()
                     .flex()
                     .flex_col()
-                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Receiver buttons"))
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::text("Receiver buttons")))
                     .child(div().text_xs().text_color(muted).child(format!("{name} {firmware}"))),
             )
             .child(h_flex().gap_3().items_center().child(left).child(picture).child(right));
@@ -255,7 +256,7 @@ impl AppView {
         }
         card = card
             .child(super::device_page::divider(cx))
-            .child(div().text_sm().text_color(fg).child(format!("Assign an action to {}", button.label)))
+            .child(div().text_sm().text_color(fg).child(crate::ui_format!("Assign an action to {}", "Назначить действие: {}", button.label)))
             .child(groups);
 
         let keys = self.receiver.group == Group::Keys;
@@ -279,7 +280,7 @@ impl AppView {
                 ));
             }
             card = card
-                .child(h_flex().gap_3().items_center().child(div().text_xs().text_color(muted).child("Held with the key")).child(row));
+                .child(h_flex().gap_3().items_center().child(div().text_xs().text_color(muted).child(crate::i18n::text("Held with the key"))).child(row));
         }
         let current = button.current.as_str().unwrap_or_default();
         let mut actions = h_flex().gap_1().flex_wrap();
@@ -305,7 +306,7 @@ impl AppView {
             ));
         }
         if keys && current.starts_with(KEY_PREFIX) {
-            card = card.child(div().text_xs().text_color(muted).child(format!("Now: {}", &current[KEY_PREFIX.len()..])));
+            card = card.child(div().text_xs().text_color(muted).child(crate::ui_format!("Now: {}", "Сейчас: {}", &current[KEY_PREFIX.len()..])));
         }
         card.child(actions)
     }
@@ -403,7 +404,7 @@ impl AppView {
         let id = button.id.clone();
         let assign = Button::new("receiver-assign-key")
             .compact()
-            .label("Assign")
+            .label(crate::i18n::text("Assign"))
             .disabled(heard.is_none())
             .on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(action) = this.receiver.heard.take() {

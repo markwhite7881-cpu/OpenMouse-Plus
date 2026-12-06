@@ -157,6 +157,8 @@ struct StoredSettings {
     /// Check for new releases automatically at startup and every 6 hours.
     #[serde(default = "default_true")]
     auto_check_updates: bool,
+    #[serde(default = "crate::i18n::default_language")]
+    language: String,
 }
 
 fn default_tray_battery_theme() -> String {
@@ -226,6 +228,7 @@ impl Default for StoredSettings {
             turnscale_reference_cm: None,
             turnscale_auto_reference: None,
             auto_check_updates: true,
+            language: crate::i18n::default_language(),
         }
     }
 }
@@ -280,6 +283,7 @@ pub struct Settings {
     pub turnscale_reference_cm: Option<f64>,
     pub turnscale_auto_reference: Option<(String, String)>,
     pub auto_check_updates: bool,
+    pub language: String,
 }
 
 impl Default for Settings {
@@ -291,6 +295,7 @@ impl Default for Settings {
 fn theme_from_str(s: &str) -> ThemeChoice {
     match s {
         "system" => ThemeChoice::System,
+        "monochrome" => ThemeChoice::Monochrome,
         "oled" => ThemeChoice::Oled,
         "light" => ThemeChoice::Light,
         "dynamic" => ThemeChoice::Dynamic,
@@ -303,6 +308,7 @@ fn theme_to_str(choice: ThemeChoice) -> &'static str {
         ThemeChoice::System => "system",
         ThemeChoice::Dark => "dark",
         ThemeChoice::Oled => "oled",
+        ThemeChoice::Monochrome => "monochrome",
         ThemeChoice::Light => "light",
         ThemeChoice::Dynamic => "dynamic",
     }
@@ -382,6 +388,7 @@ impl Settings {
                 reference_cm.is_some() && !game.trim().is_empty() && !mouse.trim().is_empty()
             }),
             auto_check_updates: stored.auto_check_updates,
+            language: stored.language,
         }
     }
 
@@ -438,6 +445,7 @@ impl Settings {
             turnscale_reference_cm: self.turnscale_reference_cm,
             turnscale_auto_reference: self.turnscale_auto_reference.clone(),
             auto_check_updates: self.auto_check_updates,
+            language: self.language.clone(),
         };
         write_atomic(path, &serde_json::to_string_pretty(&stored)?)
     }

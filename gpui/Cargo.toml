@@ -1,6 +1,6 @@
 [package]
 name = "openmouse-gpui"
-version = "1.4.0"
+version = "1.4.1"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 
@@ -12,6 +12,7 @@ path = "src/bin/main.rs"
 winres = "0.1"
 
 [dependencies]
+rust-i18n = "4.2.4"
 gpui-kit = "0.7"
 anyhow = "1.0"
 dirs = "6"

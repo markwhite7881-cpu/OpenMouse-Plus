@@ -66,10 +66,18 @@ impl BatteryLog {
 
 /// "just now", "12 min ago", "1 h 5 min ago".
 fn age(seconds: u64) -> String {
-    match seconds {
-        0..60 => "just now".to_string(),
-        60..3600 => format!("{} min ago", seconds / 60),
-        _ => format!("{} h {} min ago", seconds / 3600, (seconds % 3600) / 60),
+    age_in(seconds, crate::i18n::russian())
+}
+
+fn age_in(seconds: u64, russian: bool) -> String {
+    let minutes = seconds / 60;
+    match (minutes, russian) {
+        (0, true) => "только что".into(),
+        (0, false) => "just now".into(),
+        (1..60, true) => format!("{minutes} мин назад"),
+        (1..60, false) => format!("{minutes} min ago"),
+        (_, true) => format!("{} ч {} мин назад", minutes / 60, minutes % 60),
+        (_, false) => format!("{} h {} min ago", minutes / 60, minutes % 60),
     }
 }
 
@@ -293,12 +301,10 @@ impl AppView {
             self.battery.samples.get(key).map(|s| s.iter().copied().collect()).unwrap_or_default();
         let title = super::device_overview::card_title("Battery usage", cx);
         let (Some(&(first, _)), Some(&(last, level))) = (history.first(), history.last()) else {
-            return panel(cx).child(title).child(div().text_xs().text_color(muted).child("No readings yet."));
+            return panel(cx).child(title).child(div().text_xs().text_color(muted).child(crate::i18n::text("No readings yet.")));
         };
         if history.len() < 2 {
-            return panel(cx).child(title).child(div().text_xs().text_color(muted).child(
-                "The graph appears after a second reading. The battery is read every five minutes while the app is open.",
-            ));
+            return panel(cx).child(title).child(div().text_xs().text_color(muted).child(crate::i18n::text("The graph appears after a second reading. The battery is read every five minutes while the app is open.")));
         }
         let hovered = self
             .battery
@@ -410,7 +416,7 @@ impl AppView {
 
 #[cfg(test)]
 mod tests {
-    use super::{age, choose_tray_battery, BatteryLog, MOST, REFRESH};
+    use super::{age_in, choose_tray_battery, BatteryLog, MOST, REFRESH};
     use std::time::{Duration, Instant};
 
     #[test]
@@ -463,6 +469,7 @@ mod tests {
 
     #[test]
     fn ages_read_plainly() {
-        assert_eq!([age(5), age(720), age(3900)], ["just now", "12 min ago", "1 h 5 min ago"]);
+        assert_eq!([5, 720, 3900].map(|t| age_in(t, false)), ["just now", "12 min ago", "1 h 5 min ago"]);
+        assert_eq!([5, 720, 3900].map(|t| age_in(t, true)), ["только что", "12 мин назад", "1 ч 5 мин назад"]);
     }
 }

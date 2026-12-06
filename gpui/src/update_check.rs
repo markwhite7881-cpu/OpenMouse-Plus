@@ -2,7 +2,7 @@
 //! and hand-off to the installer against the `latest.json` that each GitHub
 //! Release publishes (see `.github/workflows/release.yml`).
 //!
-//! Set `OPENMOUSE_UPDATE_URL` to point at a local `latest.json` for testing
+//! Set `OPENMOUSE_STUDIO_UPDATE_URL` to point at a local `latest.json` for testing
 //! updates without publishing a GitHub release.
 
 use std::collections::BTreeMap;
@@ -18,7 +18,7 @@ use serde::Deserialize;
 use crate::app::AppView;
 
 const LATEST_JSON_URL: &str =
-    "https://github.com/OpenMouse-Project/Desktop/releases/latest/download/latest.json";
+    "https://github.com/markwhite7881-cpu/OpenMouse-Studio/releases/latest/download/latest.json";
 /// Background cadence. There's no rush - a flaky network shouldn't nag, and
 /// the startup check plus the manual "Check for updates" button cover the
 /// cases where someone actually wants a fresh answer right now.
@@ -78,7 +78,7 @@ pub fn current_platform_key() -> &'static str {
 }
 
 fn latest_json_url() -> String {
-    std::env::var("OPENMOUSE_UPDATE_URL")
+    std::env::var("OPENMOUSE_STUDIO_UPDATE_URL")
         .ok()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| LATEST_JSON_URL.to_string())
@@ -121,7 +121,21 @@ fn request_latest() -> Result<UpdateInfo, String> {
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
     }
-    serde_json::from_slice(&output.stdout).map_err(|e| format!("unreadable latest.json: {e}"))
+    parse_studio_manifest(&output.stdout)
+}
+
+fn parse_studio_manifest(bytes: &[u8]) -> Result<UpdateInfo, String> {
+    let info: UpdateInfo = serde_json::from_slice(bytes).map_err(|e| format!("unreadable latest.json: {e}"))?;
+    if info.version.split('.').count() != 3 || !info.version.split('.').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()) && part.parse::<u32>().is_ok()) {
+        return Err("Invalid Studio release version.".into());
+    }
+    if let Some(asset) = info.platforms.get("windows-x86_64") {
+        let expected = format!("https://github.com/markwhite7881-cpu/OpenMouse-Studio/releases/download/v{}/OpenMouseStudioSetup.exe", info.version);
+        if asset.url != expected || asset.sha256.len() != 64 || !asset.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("Invalid Studio Windows installer metadata.".into());
+        }
+    }
+    Ok(info)
 }
 
 /// Progress reported while downloading an update.
@@ -134,7 +148,7 @@ pub enum DownloadProgress {
 fn updates_dir() -> Result<PathBuf, String> {
     let dir = dirs::cache_dir()
         .ok_or_else(|| "could not locate cache directory".to_string())?
-        .join("openmouse")
+        .join("openmouse-studio")
         .join("updates");
     std::fs::create_dir_all(&dir).map_err(|e| format!("could not create updates folder: {e}"))?;
     Ok(dir)
@@ -155,13 +169,13 @@ pub fn download_and_verify(
         .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
         .collect();
     let (prefix, ext) = if cfg!(windows) {
-        ("OpenMouseDesktopSetup", "exe")
+        ("OpenMouseStudioSetup", "exe")
     } else if cfg!(target_os = "macos") {
         ("OpenMouse", "dmg")
     } else if cfg!(target_os = "linux") {
         ("OpenMouse", "tar.gz")
     } else {
-        ("OpenMouseDesktopSetup", "bin")
+        ("OpenMouseStudioSetup", "bin")
     };
     let final_path = dir.join(format!("{prefix}-{safe_version}.{ext}"));
     let part_path = dir.join(format!("{prefix}-{safe_version}.{ext}.part"));
@@ -750,7 +764,7 @@ mod tests {
           "notes": "- First release",
           "platforms": {
             "windows-x86_64": {
-              "url": "https://example.com/OpenMouseDesktopSetup.exe",
+              "url": "https://example.com/OpenMouseStudioSetup.exe",
               "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
               "size": 123456
             }
@@ -771,5 +785,22 @@ mod tests {
         );
         let dev_exe = std::path::Path::new("/Users/me/Desktop/gpui/target/debug/openmouse-gpui");
         assert_eq!(super::find_enclosing_app_bundle(dev_exe), None);
+    }
+}
+
+#[cfg(test)]
+mod studio_channel_tests {
+    use super::*;
+    #[test]
+    fn accepts_only_the_studio_installer_for_the_advertised_version() {
+        let mut manifest = serde_json::json!({"version":"1.4.1","platforms":{"windows-x86_64":{
+            "url":"https://github.com/markwhite7881-cpu/OpenMouse-Studio/releases/download/v1.4.1/OpenMouseStudioSetup.exe",
+            "sha256":"a".repeat(64)
+        }}});
+        assert!(parse_studio_manifest(&serde_json::to_vec(&manifest).unwrap()).is_ok());
+        manifest["version"] = "1.4.2".into();
+        assert!(parse_studio_manifest(&serde_json::to_vec(&manifest).unwrap()).is_err());
+        manifest["platforms"]["windows-x86_64"]["url"] = "https://github.com/OpenMouse-Project/Desktop/releases/download/v1.4.2/OpenMouseDesktopSetup.exe".into();
+        assert!(parse_studio_manifest(&serde_json::to_vec(&manifest).unwrap()).is_err());
     }
 }

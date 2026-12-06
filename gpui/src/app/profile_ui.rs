@@ -2,6 +2,7 @@
 //! device settings editor (reusing `render_device_body` directly with the
 //! profile's saved overrides overlaid on top of the connected device).
 
+use crate::app::widgets::ui_text;
 use super::*;
 
 fn snapshot_lighting(spec: &crate::hid::LightingSpec) -> Option<serde_json::Value> {
@@ -213,7 +214,7 @@ impl AppView {
             .find(|p| p.is_meaningful() && !p.auto_apply)
             .map(|p| p.describe());
         if let Some(described) = notice {
-            let text = format!("\"{}\" has a profile ({described}). Apply it from the Games page.", self.game_name(id));
+            let text = crate::ui_format!("\"{}\" has a profile ({described}). Apply it from the Games page.", "Для «{}» есть профиль ({described}). Примените его в разделе «Игры».", self.game_name(id));
             self.announce(text, false, true, cx);
         }
         self.sync_running_profiles(cx);
@@ -257,8 +258,8 @@ impl AppView {
             }
             let described = restore.describe();
             let text = match closed {
-                Some(name) => format!("{name} closed - restored your default {described}."),
-                None => format!("Restored your default {described}."),
+                Some(name) => crate::ui_format!("{name} closed - restored your default {described}.", "{name} закрыта. Восстановлены исходные настройки: {described}."),
+                None => crate::ui_format!("Restored your default {described}.", "Восстановлены исходные настройки: {described}."),
             };
             self.profile_inflight.push((String::new(), device.clone()));
             self.apply_profile_inner("", closed.unwrap_or("default"), &device, restore.clone(), None, Some(text), true, cx);
@@ -413,7 +414,7 @@ impl AppView {
         if auto {
             self.profile_inflight.push((game_id.to_string(), device.to_string()));
         }
-        self.apply_profile_inner(game_id, &name, device, profile, override_, Some(format!("Applied \"{name}\" profile - {described}.")), auto, cx);
+        self.apply_profile_inner(game_id, &name, device, profile, override_, Some(crate::ui_format!("Applied \"{name}\" profile - {described}.", "Профиль «{name}» применён: {described}.")), auto, cx);
     }
 
     pub(super) fn apply_profile_inner(
@@ -469,12 +470,12 @@ impl AppView {
                     Ok(Err(error)) => {
                         let problem = crate::write_safety::problem(&error);
                         v.report_live_match(&game_id, &key, None, Some(&problem), cx);
-                        v.announce(format!("Couldn't apply \"{name}\" profile. {problem}"), true, overlay, cx);
+                        v.announce(crate::ui_format!("Couldn't apply \"{name}\" profile. {problem}", "Не удалось применить профиль «{name}». {problem}", problem = crate::i18n::tr(&problem.to_string())), true, overlay, cx);
                     }
                     Err(_) => {
                         let problem = crate::write_safety::problem("device runtime stopped");
                         v.report_live_match(&game_id, &key, None, Some(&problem), cx);
-                        v.announce(format!("Couldn't apply \"{name}\" profile. {problem}"), true, overlay, cx);
+                        v.announce(crate::ui_format!("Couldn't apply \"{name}\" profile. {problem}", "Не удалось применить профиль «{name}». {problem}", problem = crate::i18n::tr(&problem.to_string())), true, overlay, cx);
                     }
                 }
                 if orphaned || restored {
@@ -493,7 +494,7 @@ impl AppView {
     /// Edits (and persists) one game's profile for one device.
     pub(super) fn edit_profile(&mut self, game_id: &str, device: &str, change: impl FnOnce(&mut crate::profiles::GameProfile), cx: &mut Context<Self>) {
         if let Err(error) = self.try_edit_profile(game_id, device, change, cx) {
-            self.show_toast(format!("Could not save the game profile: {error}"), true, cx);
+            self.show_toast(crate::ui_format!("Could not save the game profile: {error}", "Не удалось сохранить профиль игры: {error}", error = crate::i18n::tr(&error.to_string())), true, cx);
         }
     }
 
@@ -599,7 +600,7 @@ impl AppView {
                         h_flex()
                             .gap_2()
                             .items_center()
-                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(fg).child("Apply on launch"))
+                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(fg).child(crate::i18n::text("Apply on launch")))
                             .child(
                                 Switch::new("profile-auto")
                                     .checked(active_profile.auto_apply)
@@ -614,7 +615,7 @@ impl AppView {
                         Button::new("profile-apply")
                             .primary()
                             .compact()
-                            .label("Apply now")
+                            .label(crate::i18n::text("Apply now"))
                             .disabled(!active_profile.is_meaningful())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if applying.is_meaningful() {
@@ -626,7 +627,7 @@ impl AppView {
                         row.child(
                             Button::new("profile-clear")
                                 .compact()
-                                .label("Clear")
+                                .label(crate::i18n::text("Clear"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.ask_before_clearing_profile(&gid_clear, &dev_clear, cx);
                                 })),
@@ -640,7 +641,7 @@ impl AppView {
             toolbar = toolbar.child(
                 Button::new("custom-remove")
                     .compact()
-                    .label("Remove")
+                    .label(crate::i18n::text("Remove"))
                     .on_click(cx.listener(move |this, _, _, cx| this.ask_before_removing_game(&gid_remove, cx))),
             );
         }
@@ -664,8 +665,8 @@ impl AppView {
                         Button::new("profile-back")
                             .ghost()
                             .icon(IconName::ArrowLeft)
-                            .tooltip("Back to games")
-                            .accessibility_label("Back to games")
+                            .tooltip(crate::i18n::text("Back to games"))
+                            .accessibility_label(crate::i18n::text("Back to games"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.profile_editor = None;
                                 this.control_sliders.clear();
@@ -686,9 +687,9 @@ impl AppView {
                                     .when_some(live, |row, state| row.child(
                                         h_flex().gap_1p5()
                                             .child(div().size(px(6.)).rounded_full().bg(cx.theme().success))
-                                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(fg).child(state)),
+                                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(fg).child(ui_text(state))),
                                     ))
-                                    .child(div().text_xs().text_color(muted).truncate().child(subtitle)),
+                                    .child(div().text_xs().text_color(muted).truncate().child(ui_text(subtitle))),
                             ),
                     ),
             )
@@ -702,12 +703,12 @@ impl AppView {
                 let has_profile = self.profiles.get(game_id, &tile.key).is_some_and(|p| p.is_meaningful());
                 let label = match (tile.name.as_str(), tile.display_brand.as_str()) {
                     ("", "") => "Unknown device".to_string(),
-                    ("", brand) => format!("{brand} device"),
+                    ("", brand) => crate::ui_format!("{brand} device", "Устройство {brand}"),
                     (name, _) => name.to_string(),
                 };
-                row = row.child(self.chip(
+                row = row.child(self.named_chip(
                     format!("pf-device-{}", tile.key),
-                    if has_profile { format!("{label} · Profile") } else { label },
+                    if has_profile { crate::ui_format!("{label} · Profile", "{label} · Профиль") } else { label },
                     target == Some(i),
                     cx,
                     move |this, cx| {
@@ -724,7 +725,7 @@ impl AppView {
                 ));
             }
             h_flex().flex_none().gap_3().flex_wrap()
-                .child(div().text_xs().text_color(muted).child("Device"))
+                .child(div().text_xs().text_color(muted).child(crate::i18n::text("Device")))
                 .child(row).into_any_element()
         });
 
@@ -734,8 +735,8 @@ impl AppView {
                 .child(Icon::new(IconName::Mouse).size(px(22.)).text_color(muted))
                 .child(
                     div().flex().flex_col().gap_0p5()
-                        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Connect a mouse"))
-                        .child(div().text_xs().text_color(muted).child("Its settings will appear here for this profile.")),
+                        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(crate::i18n::text("Connect a mouse")))
+                        .child(div().text_xs().text_color(muted).child(crate::i18n::text("Its settings will appear here for this profile."))),
                 )
                 ),
             Some(tile) => {

@@ -2,6 +2,7 @@
 //! live travel, and each setting as a row of its values. The data comes from
 //! `js/magnetic-controls.ts`.
 
+use crate::app::widgets::ui_text;
 use super::*;
 use crate::hid::{MagneticButton, MagneticPanel, MagneticRange};
 use serde_json::{json, Value};
@@ -44,7 +45,7 @@ impl AppView {
         let mut header = h_flex()
             .items_center()
             .justify_between()
-            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Magnetic buttons"));
+            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::text("Magnetic buttons")));
         if pair {
             let mut modes = segmented(cx);
             for (label, value) in [("Both buttons", true), ("Independent", false)] {
@@ -78,7 +79,7 @@ impl AppView {
                 .flex()
                 .flex_col()
                 .pt_2()
-                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(title));
+                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(ui_text(title)));
             if both {
                 // Showing one button's values for two that differ needs saying.
                 let note = if matching(&panel.buttons) {
@@ -86,15 +87,13 @@ impl AppView {
                 } else {
                     "The buttons differ; the left one is shown. A change applies to both."
                 };
-                heading = heading.child(div().text_xs().text_color(muted).child(note));
+                heading = heading.child(div().text_xs().text_color(muted).child(ui_text(note)));
             }
             card = card.child(super::device_page::divider(cx)).child(heading);
             card = self.magnetic_rows(card, panel, &target, &buttons, cx);
         }
         if panel.calibration_needed {
-            card = card.child(div().text_xs().text_color(cx.theme().danger).child(
-                "The magnetic switches need calibrating. Do that in the web app, with the mouse on its cable.",
-            ));
+            card = card.child(div().text_xs().text_color(cx.theme().danger).child(crate::i18n::text("The magnetic switches need calibrating. Do that in the web app, with the mouse on its cable.")));
         }
         card.into_any_element()
     }
@@ -165,7 +164,7 @@ impl AppView {
             card = card.child(magnetic_row(
                 "Rapid trigger",
                 Some("Change it with the mouse on its cable".to_string()),
-                div().text_sm().child(state),
+                div().text_sm().child(ui_text(state)),
                 cx,
             ));
         }
@@ -214,7 +213,7 @@ impl AppView {
                 segmented(cx)
                     .items_center()
                     .child(less)
-                    .child(div().min_w(px(48.)).text_center().text_sm().child(now.to_string()))
+                    .child(div().min_w(px(48.)).text_center().text_sm().child(ui_text(now.to_string())))
                     .child(more),
             );
         }
@@ -230,7 +229,7 @@ impl AppView {
                     .justify_center()
                     .px_0(),
             );
-            let colour: Hsla = rgb(zone(value - range.min)).into();
+            let colour = crate::theme::diagnostic_color(rgb(zone(value - range.min)).into());
             marks = marks.child(
                 div()
                     .flex_1()
@@ -242,7 +241,7 @@ impl AppView {
         let mut out = div().flex().flex_col().gap_1p5().child(numbers);
         if advice {
             let muted = cx.theme().muted_foreground;
-            let words = |text: &'static str| div().flex_1().text_xs().text_color(muted).child(text);
+            let words = |text: &'static str| div().flex_1().text_xs().text_color(muted).child(ui_text(text));
             out = out.child(marks).child(
                 h_flex()
                     .child(words("Easy to trigger"))
@@ -266,8 +265,8 @@ fn magnetic_row(label: &'static str, hint: Option<String>, control: Div, cx: &Ap
                 .pt_1()
                 .flex()
                 .flex_col()
-                .child(div().text_sm().text_color(cx.theme().foreground).child(label))
-                .children(hint.map(|hint| div().text_xs().text_color(cx.theme().muted_foreground).child(hint))),
+                .child(div().text_sm().text_color(cx.theme().foreground).child(ui_text(label)))
+                .children(hint.map(|hint| div().text_xs().text_color(cx.theme().muted_foreground).child(ui_text(hint)))),
         )
         .child(control.flex_1().min_w_0())
 }

@@ -95,12 +95,27 @@ fn cache_path() -> Option<PathBuf> {
     dirs::cache_dir().map(|dir| dir.join("openmouse").join("supported-devices.json"))
 }
 
+fn studio_catalog(mut catalog: Catalog) -> Catalog {
+    if !catalog.types.iter().any(|kind| kind.id == "keyboard") {
+        return catalog;
+    }
+    let is_mad60 = |d: &Device| d.kind == "keyboard" && d.brand.eq_ignore_ascii_case("MADLIONS") && d.model.eq_ignore_ascii_case("MAD60 HE (Limit)");
+    if let Some(device) = catalog.devices.iter_mut().find(|d| is_mad60(d)) {
+        device.status = "supported".into();
+    } else {
+        let index = catalog.devices.iter().position(|d| d.kind == "keyboard" && d.brand.eq_ignore_ascii_case("MADLIONS")).unwrap_or(catalog.devices.len());
+        catalog.devices.insert(index, Device { kind: "keyboard".into(), brand: "MADLIONS".into(), model: "MAD60 HE (Limit)".into(), status: "supported".into() });
+    }
+    catalog
+}
+
 /// The best local copy: the cached download if it is still valid, else the bundled one.
 pub fn load() -> Catalog {
     cache_path()
         .and_then(|path| std::fs::read_to_string(path).ok())
         .and_then(|text| parse(&text))
         .or_else(|| parse(BUNDLED))
+        .map(studio_catalog)
         .unwrap_or_default()
 }
 
@@ -115,7 +130,7 @@ pub fn fetch_remote() -> Option<Catalog> {
         }
         let _ = std::fs::write(path, text);
     }
-    Some(catalog)
+    Some(studio_catalog(catalog))
 }
 
 fn download(url: &str) -> Option<String> {

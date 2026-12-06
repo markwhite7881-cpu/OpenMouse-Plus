@@ -86,7 +86,7 @@ pub struct Primary {
 /// Directory holding the lock file (and, outside Windows and Linux, the socket
 /// file): `<local data dir>/openmouse`, per user.
 fn dir() -> PathBuf {
-    dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("openmouse")
+    dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("openmouse-studio")
 }
 
 /// Takes the instance lock if no other OpenMouse Desktop of this user holds it.
@@ -338,7 +338,7 @@ fn wait_readable(stream: &Stream, deadline: Instant) -> bool {
 fn socket_name(dir: &Path) -> std::io::Result<Name<'static>> {
     if cfg!(any(windows, target_os = "linux")) {
         use interprocess::local_socket::GenericNamespaced;
-        format!("openmouse-desktop-{:016x}.sock", fnv1a(dir)).to_ns_name::<GenericNamespaced>()
+        format!("openmouse-studio-{:016x}.sock", fnv1a(dir)).to_ns_name::<GenericNamespaced>()
     } else {
         use interprocess::local_socket::GenericFilePath;
         let path = dir.join("instance.sock");

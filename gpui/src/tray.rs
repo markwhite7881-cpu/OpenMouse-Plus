@@ -72,17 +72,17 @@ pub struct BatteryStatus {
 
 pub(crate) fn format_tooltip(status: Option<&BatteryStatus>) -> String {
     match status {
-        Some(b) if b.charging => format!("{} - {}% (Charging)", b.name, b.percent),
+        Some(b) if b.charging => format!("{} - {}% ({})", b.name, b.percent, crate::i18n::text("Charging")),
         Some(b) => format!("{} - {}%", b.name, b.percent),
-        None => "OpenMouse Desktop".to_string(),
+        None => "OpenMouse Studio".to_string(),
     }
 }
 
 pub(crate) fn format_menu_status(status: Option<&BatteryStatus>) -> String {
     match status {
-        Some(b) if b.charging => format!("{} · {}% (Charging)", b.name, b.percent),
+        Some(b) if b.charging => format!("{} · {}% ({})", b.name, b.percent, crate::i18n::text("Charging")),
         Some(b) => format!("{} · {}%", b.name, b.percent),
-        None => "OpenMouse Desktop".to_string(),
+        None => "OpenMouse Studio".to_string(),
     }
 }
 
@@ -93,11 +93,22 @@ pub(crate) fn render_battery_rgba(
     theme: TrayBatteryTheme,
     alert_threshold: u8,
 ) -> Vec<u8> {
-    match theme {
+    let mut rgba = match theme {
         TrayBatteryTheme::Percent => render_percent_rgba(percent, charging, alert_threshold),
         TrayBatteryTheme::Pill => render_pill_battery_rgba(percent, charging),
         TrayBatteryTheme::Minimal => render_outline_battery_rgba(percent, charging, true),
         TrayBatteryTheme::Classic => render_outline_battery_rgba(percent, charging, false),
+    };
+    if crate::theme::monochrome_active() {
+        neutral_icon_pixels(&mut rgba);
+    }
+    rgba
+}
+
+fn neutral_icon_pixels(image: &mut [u8]) {
+    for pixel in image.chunks_exact_mut(4) {
+        let light = ((54 * u32::from(pixel[0]) + 183 * u32::from(pixel[1]) + 19 * u32::from(pixel[2])) / 256) as u8;
+        pixel[..3].fill(light);
     }
 }
 
@@ -390,6 +401,7 @@ mod linux_imp {
         Show(Option<String>),
         Quit,
         Battery(Option<BatteryStatus>),
+        RefreshAppearance,
         /// The StatusNotifierWatcher (the panel's tray host) went away or came back.
         TrayHost(bool),
     }
@@ -425,7 +437,7 @@ mod linux_imp {
         }
 
         fn title(&self) -> String {
-            "OpenMouse Desktop".into()
+            "OpenMouse Studio".into()
         }
 
         // No icon_name: hosts prefer a theme icon over the pixmap, which would
@@ -438,7 +450,7 @@ mod linux_imp {
             ksni::ToolTip {
                 icon_name: String::new(),
                 icon_pixmap: self.icon(),
-                title: "OpenMouse Desktop".into(),
+                title: "OpenMouse Studio".into(),
                 description: format_tooltip(self.status.as_ref()),
             }
         }
@@ -471,7 +483,7 @@ mod linux_imp {
                 .into(),
                 MenuItem::Separator,
                 StandardItem {
-                    label: "Open OpenMouse".into(),
+                    label: crate::i18n::tr("Open OpenMouse"),
                     activate: Box::new(|tray: &mut Self| {
                         let token = ksni::current_xdg_activation_token();
                         let _ = tray.commands.unbounded_send(Command::Show(token));
@@ -480,7 +492,7 @@ mod linux_imp {
                 }
                 .into(),
                 StandardItem {
-                    label: "Quit".into(),
+                    label: crate::i18n::tr("Quit"),
                     activate: Box::new(|tray: &mut Self| {
                         let _ = tray.commands.unbounded_send(Command::Quit);
                     }),
@@ -505,7 +517,9 @@ mod linux_imp {
     fn app_icon() -> Option<ksni::Icon> {
         let image = image::load_from_memory(include_bytes!("../assets/logo.png")).ok()?.into_rgba8();
         let (width, height) = image.dimensions();
-        Some(icon_from_rgba(image.into_vec(), width, height))
+        let mut rgba = image.into_vec();
+        if crate::theme::monochrome_active() { super::neutral_icon_pixels(&mut rgba); }
+        Some(icon_from_rgba(rgba, width, height))
     }
 
     pub fn hide(window: &Window) {
@@ -520,6 +534,10 @@ mod linux_imp {
                 true
             });
         });
+    }
+
+    pub fn refresh_appearance() {
+        if let Some(commands) = COMMANDS.get() { let _ = commands.unbounded_send(Command::RefreshAppearance); }
     }
 
     pub fn set_battery(status: Option<BatteryStatus>) {
@@ -625,6 +643,9 @@ mod linux_imp {
                             }
                         });
                     }
+                    Command::RefreshAppearance => {
+                        if let Some(handle) = &handle { let _ = handle.update(|_| ()).await; }
+                    }
                     Command::Battery(status) => {
                         if let Some(handle) = &handle {
                             let _ = handle.update(|tray| tray.status = status).await;
@@ -669,6 +690,7 @@ mod imp {
         Show,
         Quit,
         Battery(Option<BatteryStatus>),
+        RefreshAppearance,
     }
 
     #[cfg(windows)]
@@ -791,10 +813,29 @@ mod imp {
 
     /// Updates the tray icon, tooltip and menu status with the active mouse's
     /// battery, or reverts to the default app icon when `None`.
+    pub fn refresh_appearance() {
+        if let Some(commands) = COMMANDS.get() { let _ = commands.unbounded_send(Command::RefreshAppearance); }
+    }
+
     pub fn set_battery(status: Option<BatteryStatus>) {
         if let Some(tx) = COMMANDS.get() {
             let _ = tx.unbounded_send(Command::Battery(status));
         }
+    }
+
+    fn app_icon() -> Option<Icon> {
+        if !crate::theme::monochrome_active() {
+            return platform::icon();
+        }
+        let image = image::load_from_memory(include_bytes!("../assets/logo.png")).ok()?.into_rgba8();
+        let (width, height) = image.dimensions();
+        let mut pixels = image.into_raw();
+        super::neutral_icon_pixels(&mut pixels);
+        Icon::from_rgba(pixels, width, height).ok()
+    }
+
+    fn status_icon(status: Option<&BatteryStatus>) -> Option<Icon> {
+        status.and_then(|b| battery_icon(b.percent, b.charging, b.theme, b.alert_threshold)).or_else(app_icon)
     }
 
     fn battery_icon(percent: u8, charging: bool, theme: TrayBatteryTheme, alert_threshold: u8) -> Option<Icon> {
@@ -804,12 +845,12 @@ mod imp {
     /// Creates the tray icon and makes closing `window` hide it. Returns
     /// whether the tray exists; without one, closing still quits.
     pub fn install(cx: &mut App, window: AnyWindowHandle) -> bool {
-        let Some(icon) = platform::icon() else {
+        let Some(icon) = app_icon() else {
             return false;
         };
-        let status_item = MenuItem::with_id("status", "OpenMouse Desktop", false, None);
-        let open = MenuItem::with_id("open", "Open OpenMouse", true, None);
-        let quit = MenuItem::with_id("quit", "Quit", true, None);
+        let status_item = MenuItem::with_id("status", "OpenMouse Studio", false, None);
+        let open = MenuItem::with_id("open", crate::i18n::text("Open OpenMouse"), true, None);
+        let quit = MenuItem::with_id("quit", crate::i18n::text("Quit"), true, None);
         let menu = Menu::new();
         if menu
             .append_items(&[
@@ -825,7 +866,7 @@ mod imp {
         }
         let Ok(tray) = TrayIconBuilder::new()
             .with_icon(icon)
-            .with_tooltip("OpenMouse Desktop")
+            .with_tooltip("OpenMouse Studio")
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(false)
             .build()
@@ -870,6 +911,13 @@ mod imp {
                     Command::Quit => {
                         cx.update(|cx| cx.quit());
                     }
+                    Command::RefreshAppearance => {
+                        let _ = tray.set_icon(status_icon(last_battery.as_ref()));
+                        open.set_text(crate::i18n::text("Open OpenMouse"));
+                        quit.set_text(crate::i18n::text("Quit"));
+                        let _ = tray.set_tooltip(Some(format_tooltip(last_battery.as_ref())));
+                        status_item.set_text(format_menu_status(last_battery.as_ref()));
+                    }
                     Command::Battery(status) => {
                         if status == last_battery {
                             continue;
@@ -878,21 +926,9 @@ mod imp {
                         let tooltip = format_tooltip(last_battery.as_ref());
                         let _ = tray.set_tooltip(Some(&tooltip));
                         status_item.set_text(format_menu_status(last_battery.as_ref()));
-                        match &last_battery {
-                            Some(b) => {
-                                let _ = tray.set_icon(
-                                    battery_icon(b.percent, b.charging, b.theme, b.alert_threshold)
-                                        .or_else(platform::icon),
-                                );
-                                #[cfg(target_os = "macos")]
-                                tray.set_title(Some(format!("{}%", b.percent)));
-                            }
-                            None => {
-                                let _ = tray.set_icon(platform::icon());
-                                #[cfg(target_os = "macos")]
-                                tray.set_title(None::<&str>);
-                            }
-                        }
+                        let _ = tray.set_icon(status_icon(last_battery.as_ref()));
+                        #[cfg(target_os = "macos")]
+                        tray.set_title(last_battery.as_ref().map(|b| format!("{}%", b.percent)));
                     }
                 }
             }
@@ -910,10 +946,10 @@ mod imp {
 }
 
 #[cfg(any(windows, target_os = "macos"))]
-pub use imp::{hide, install, set_battery, show};
+pub use imp::{hide, install, refresh_appearance, set_battery, show};
 
 #[cfg(target_os = "linux")]
-pub use linux_imp::{hide, install, request_show, set_battery};
+pub use linux_imp::{hide, install, refresh_appearance, request_show, set_battery};
 
 #[cfg(target_os = "macos")]
 pub fn set_show_in_dock(show: bool) {
@@ -941,14 +977,19 @@ pub fn show(window: &mut gpui_kit::Window) {
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub fn set_battery(_status: Option<BatteryStatus>) {}
 
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+pub fn refresh_appearance() {}
+
+pub use refresh_appearance as refresh_language;
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn tooltip_and_menu_format_battery_and_charging() {
-        assert_eq!(format_tooltip(None), "OpenMouse Desktop");
-        assert_eq!(format_menu_status(None), "OpenMouse Desktop");
+        assert_eq!(format_tooltip(None), "OpenMouse Studio");
+        assert_eq!(format_menu_status(None), "OpenMouse Studio");
 
         let status = BatteryStatus {
             name: "Superlight 2".into(),
@@ -961,8 +1002,8 @@ mod tests {
         assert_eq!(format_menu_status(Some(&status)), "Superlight 2 · 84%");
 
         let charging = BatteryStatus { charging: true, ..status };
-        assert_eq!(format_tooltip(Some(&charging)), "Superlight 2 - 84% (Charging)");
-        assert_eq!(format_menu_status(Some(&charging)), "Superlight 2 · 84% (Charging)");
+        assert_eq!(format_tooltip(Some(&charging)), format!("Superlight 2 - 84% ({})",crate::i18n::text("Charging")));
+        assert_eq!(format_menu_status(Some(&charging)), format!("Superlight 2 · 84% ({})",crate::i18n::text("Charging")));
     }
 
     #[test]
@@ -1006,5 +1047,19 @@ mod tests {
         assert_eq!(px_at(&p_warn, 4, 6), [250, 204, 21, 255]);
         let p_alert = render_battery_rgba(20, false, TrayBatteryTheme::Percent, 20);
         assert_eq!(px_at(&p_alert, 4, 6), [239, 68, 68, 255]);
+    }
+
+    #[test]
+    fn monochrome_tray_keeps_every_battery_shape_and_its_transparency() {
+        for style in TrayBatteryTheme::ALL {
+            let mut pixels = render_battery_rgba(10, true, style, 15);
+            let alpha: Vec<_> = pixels.chunks_exact(4).map(|pixel| pixel[3]).collect();
+            neutral_icon_pixels(&mut pixels);
+            for (pixel, opacity) in pixels.chunks_exact(4).zip(alpha) {
+                assert_eq!(pixel[0], pixel[1]);
+                assert_eq!(pixel[1], pixel[2]);
+                assert_eq!(pixel[3], opacity);
+            }
+        }
     }
 }

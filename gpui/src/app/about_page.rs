@@ -1,5 +1,6 @@
 //! About, Sponsors and Credits page.
 
+use crate::app::widgets::ui_text;
 use super::*;
 
 static APP_LOGO: std::sync::LazyLock<std::sync::Arc<Image>> = std::sync::LazyLock::new(|| {
@@ -44,8 +45,8 @@ fn section_header(icon: IconName, title: &'static str, subtitle: &'static str, c
                 .flex()
                 .flex_col()
                 .gap_0p5()
-                .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(title))
-                .child(div().text_xs().text_color(muted).child(subtitle)),
+                .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(ui_text(title)))
+                .child(div().text_xs().text_color(muted).child(ui_text(subtitle))),
         )
 }
 
@@ -76,9 +77,9 @@ fn link_row(
                 .flex_col()
                 .min_w_0()
                 .flex_1()
-                .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(fg).truncate().child(title))
+                .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(fg).truncate().child(ui_text(title)))
                 .children(
-                    subtitle.map(|s| div().text_xs().text_color(muted).truncate().child(s)),
+                    subtitle.map(|s| div().text_xs().text_color(muted).truncate().child(ui_text(s))),
                 ),
         );
     match url.filter(|u| !u.is_empty()) {
@@ -124,7 +125,7 @@ impl AppView {
         // 1. Hero card
         let mut quick_links = h_flex().flex_wrap().gap_2();
         if !credits.links.github.is_empty() {
-            let url = credits.links.github.clone();
+            let url = "https://github.com/markwhite7881-cpu/OpenMouse-Studio".to_string();
             quick_links = quick_links.child(
                 Button::new("about-github")
                     .ghost()
@@ -193,7 +194,7 @@ impl AppView {
                                             .text_size(px(28.))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(fg)
-                                            .child("OpenMouse Desktop"),
+                                            .child("OpenMouse Studio"),
                                     )
                                     .child(
                                         div().font_family(cx.theme().mono_font_family.clone())
@@ -204,7 +205,7 @@ impl AppView {
                                 div()
                                     .text_sm()
                                     .text_color(muted)
-                                    .child("Open-source configuration for gaming mice and keyboards. No drivers, accounts or telemetry."),
+                                    .child(crate::i18n::text("Open-source configuration for gaming mice and keyboards. No drivers, accounts or telemetry.")),
                             ),
                     ),
             )
@@ -227,7 +228,7 @@ impl AppView {
                     Button::new("about-sponsor-pill")
                         .compact()
                         .icon(IconName::ExternalLink)
-                        .label("Become a sponsor")
+                        .label(crate::i18n::text("Become a sponsor"))
                         .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&sponsor_url))),
                 )
             });
@@ -236,7 +237,9 @@ impl AppView {
         for (i, sponsor) in credits.sponsors.iter().enumerate() {
             let logo = sponsor.logo.as_deref().and_then(sponsor_logo);
             // The bundled artwork uses white lettering, including in the light appearance.
-            let brand_surface = if logo.is_some() { rgb(0x202227).into() } else { cx.theme().background };
+            let brand_surface = if logo.is_some() {
+                rgb(if crate::theme::monochrome_active() { 0x222222 } else { 0x202227 }).into()
+            } else { cx.theme().background };
             let tile_content: AnyElement = match logo {
                 Some((logo, w, h)) => img(logo)
                     .w(px(w))
@@ -359,7 +362,7 @@ impl AppView {
                     div()
                         .text_xs()
                         .text_color(muted)
-                        .child("Licensed under GNU AGPL-3.0-or-later"),
+                        .child(crate::i18n::text("Licensed under GNU AGPL-3.0-or-later")),
                 )
                 .when(!license_url.is_empty(), |row| {
                     row.child(
@@ -367,7 +370,7 @@ impl AppView {
                             .ghost()
                             .compact()
                             .icon(IconName::ExternalLink)
-                            .label("View license")
+                            .label(crate::i18n::text("View license"))
                             .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&license_url))),
                     )
                 }),

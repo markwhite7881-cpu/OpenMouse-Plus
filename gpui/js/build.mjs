@@ -151,6 +151,8 @@ function generateChangelogFromGit(overrides) {
     return null;
   }
 
+  // Only Studio tags belong in the Studio release history. Upstream tags can also exist locally.
+  tags = tags.filter(tag => overrides.has(tag.slice(1)));
   const entries = [];
   const latestTag = tags[0] ?? null;
   const latestTagVersion = latestTag ? latestTag.replace(/^v/, "") : null;

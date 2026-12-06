@@ -1,4 +1,5 @@
 //! Custom names and artwork for connected devices.
+use crate::app::widgets::ui_text;
 use super::*;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 
@@ -128,7 +129,7 @@ impl AppView {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Choose image".into()),
+            prompt: Some(crate::i18n::text("Choose image").into()),
         });
         cx.spawn(async move |view, cx| {
             let Ok(Ok(Some(paths))) = picked.await else {
@@ -257,7 +258,7 @@ impl AppView {
                     .text_xl()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(cx.theme().foreground)
-                    .child(if tile.name.is_empty() { "Unknown device".to_string() } else { tile.name.clone() }),
+                    .child(ui_text(if tile.name.is_empty() { "Unknown device".to_string() } else { tile.name.clone() })),
             )
             .child(
                 h_flex()
@@ -268,8 +269,8 @@ impl AppView {
                             .ghost()
                             .compact()
                             .icon(IconName::Pencil)
-                            .tooltip("Rename")
-                            .accessibility_label("Rename device")
+                            .tooltip(crate::i18n::text("Rename"))
+                            .accessibility_label(crate::i18n::text("Rename device"))
                             .on_click(cx.listener(|this, _, window, cx| this.start_device_name_edit(window, cx))),
                     )
                     .when(has_name, |row| {
@@ -278,8 +279,8 @@ impl AppView {
                                 .ghost()
                                 .compact()
                                 .icon(IconName::RotateCcw)
-                                .tooltip("Reset name")
-                                .accessibility_label("Reset name")
+                                .tooltip(crate::i18n::text("Reset name"))
+                                .accessibility_label(crate::i18n::text("Reset name"))
                                 .on_click(cx.listener(move |this, _, _, cx| this.reset_device_name(&reset_key, cx))),
                         )
                     }),
@@ -312,7 +313,7 @@ impl AppView {
                     .opacity(0.)
                     .group_hover("device-art", |style| style.opacity(1.))
                     .child(Icon::new(IconName::Image).size(px(32.)))
-                    .child("Change picture"),
+                    .child(crate::i18n::text("Change picture")),
             )
             .child(
                 h_flex()
@@ -328,8 +329,8 @@ impl AppView {
                                 .ghost()
                                 .compact()
                                 .icon(IconName::RotateCcw)
-                                .tooltip("Reset picture")
-                                .accessibility_label("Reset picture")
+                                .tooltip(crate::i18n::text("Reset picture"))
+                                .accessibility_label(crate::i18n::text("Reset picture"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     this.reset_device_image(&reset_key, cx);

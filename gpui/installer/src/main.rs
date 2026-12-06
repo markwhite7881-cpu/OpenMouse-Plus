@@ -10,7 +10,7 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{h_flex, ActiveTheme as _, Icon, Sizable as _, Size, Theme, ThemeMode, TitleBar};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use openmouse_installer::paths;
+use openmouse_installer::{language::text, paths};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -95,7 +95,7 @@ impl InstallerView {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Install here".into()),
+            prompt: Some(text("Install here", "Установить сюда").into()),
         });
         cx.spawn(async move |view, cx| {
             // Cancelled, or the dialog could not open.
@@ -138,21 +138,21 @@ impl InstallerView {
         let accent = cx.theme().primary;
         let border = cx.theme().border;
         const SHOWN: usize = 4;
-        let heading = div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(muted).child("SUPPORTED DEVICES DETECTED");
+        let heading = div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(muted).child(text("SUPPORTED DEVICES DETECTED", "Подключённые устройства"));
         let body: AnyElement = match &self.devices {
             DeviceScan::Scanning => h_flex()
                 .gap_2()
                 .items_center()
                 .child(Spinner::new().with_size(Size::Small).color(accent).into_any_element())
-                .child(div().text_sm().text_color(muted).child("Looking for your mice…"))
+                .child(div().text_sm().text_color(muted).child(text("Looking for your devices…", "Ищем мыши и клавиатуры…")))
                 .into_any_element(),
             DeviceScan::Unavailable => {
-                div().text_sm().text_color(muted).child("Couldn’t check for devices. OpenMouse will find them when it starts.").into_any_element()
+                div().text_sm().text_color(muted).child(text("Couldn’t check for devices. OpenMouse will find them when it starts.", "Не удалось проверить устройства. OpenMouse Studio повторит поиск при запуске.")).into_any_element()
             }
             DeviceScan::Found(found) if found.is_empty() => div()
                 .text_sm()
                 .text_color(muted)
-                .child("None plugged in right now. OpenMouse picks a device up as soon as you plug one in.")
+                .child(text("None plugged in right now. OpenMouse picks a device up as soon as you plug one in.", "Сейчас нет поддерживаемых устройств. Подключи мышь или клавиатуру, и OpenMouse Studio её обнаружит."))
                 .into_any_element(),
             DeviceScan::Found(found) => div()
                 .flex()
@@ -168,7 +168,8 @@ impl InstallerView {
                         .child(div().text_xs().text_color(muted).child(device.brand.clone()))
                 }))
                 .when(found.len() > SHOWN, |col| {
-                    col.child(div().text_xs().text_color(muted).child(format!("and {} more", found.len() - SHOWN)))
+                    let more = text("and {} more", "И ещё {}").replace("{}", &(found.len() - SHOWN).to_string());
+                    col.child(div().text_xs().text_color(muted).child(more))
                 })
                 .into_any_element(),
         };
@@ -280,7 +281,7 @@ impl InstallerView {
                 div()
                     .flex()
                     .flex_col()
-                    .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("OpenMouse Desktop"))
+                    .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("OpenMouse Studio"))
                     .child(div().text_xs().text_color(muted).child(subtitle.to_string())),
             )
     }
@@ -294,7 +295,7 @@ impl Render for InstallerView {
         let border = cx.theme().border;
         let surface = cx.theme().muted;
 
-        let subtitle = if self.uninstall_mode { "Uninstall" } else { "Setup" };
+        let subtitle = if self.uninstall_mode { text("Uninstall", "Удаление") } else { text("Setup", "Установка") };
         let header = self.header(subtitle, cx).into_any_element();
         let dots = self.step_dots(cx).into_any_element();
 
@@ -304,14 +305,14 @@ impl Render for InstallerView {
                 .flex_col()
                 .gap_5()
                 .child(div().text_sm().text_color(muted).child(if self.delete_data {
-                    "This removes OpenMouse Desktop, its shortcuts, its Add/Remove Programs entry, and your settings, game profiles, themes, logs and caches."
+                    text("This removes OpenMouse Studio, its shortcuts and its downloaded updates. Your shared profiles and settings are kept.", "Программа, её ярлыки и загруженные обновления Studio будут удалены. Настройки и профили сохранятся.")
                 } else {
-                    "This removes OpenMouse Desktop, its shortcuts, and its Add/Remove Programs entry. Your settings and paired-device data are not touched."
+                    text("This removes OpenMouse Studio and its shortcuts. Your shared profiles and settings are kept.", "Программа и её ярлыки будут удалены. Настройки и профили сохранятся.")
                 }))
                 .child(
                     Checkbox::new("delete-data")
                         .checked(self.delete_data)
-                        .label("Also delete my settings and data")
+                        .label(text("Also remove Studio’s downloaded updates", "Также удалить загруженные обновления Studio"))
                         .on_click(cx.listener(|this, checked: &bool, _, cx| {
                             this.delete_data = *checked;
                             cx.notify();
@@ -321,11 +322,11 @@ impl Render for InstallerView {
                     h_flex()
                         .gap_3()
                         .justify_end()
-                        .child(Button::new("cancel").label("Cancel").on_click(cx.listener(|_, _, window, _| window.remove_window())))
+                        .child(Button::new("cancel").label(text("Cancel", "Отмена")).on_click(cx.listener(|_, _, window, _| window.remove_window())))
                         .child(
                             Button::new("uninstall")
                                 .primary()
-                                .label("Uninstall")
+                                .label(text("Uninstall", "Удалить"))
                                 .on_click(cx.listener(|this, _, _, cx| this.start_uninstall(cx))),
                         ),
                 )
@@ -345,14 +346,14 @@ impl Render for InstallerView {
                         .border_color(border)
                         .child(div().flex_1().min_w_0().text_xs().text_color(muted).child(format!(
                             "{} {}",
-                            if self.installed { "Updates the copy in" } else { "Installs to" },
+                            if self.installed { text("Updates the copy in", "Обновление в папке") } else { text("Installs to", "Папка установки") },
                             self.install_dir.display()
                         )))
                         .when(!self.installed, |row| {
                             row.child(
                                 Button::new("choose-folder")
                                     .compact()
-                                    .label("Change…")
+                                    .label(text("Change…", "Изменить…"))
                                     .on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx))),
                             )
                         }),
@@ -364,7 +365,7 @@ impl Render for InstallerView {
                 .child(
                     Checkbox::new("desktop-shortcut")
                         .checked(self.desktop_shortcut)
-                        .label("Create a desktop shortcut")
+                        .label(text("Create a desktop shortcut", "Создать ярлык на рабочем столе"))
                         .on_click(cx.listener(|this, checked: &bool, _, cx| {
                             this.desktop_shortcut = *checked;
                             cx.notify();
@@ -374,7 +375,7 @@ impl Render for InstallerView {
                     div().flex().justify_end().child(
                         Button::new("install")
                             .primary()
-                            .label("Install")
+                            .label(text("Install", "Установить"))
                             .on_click(cx.listener(|this, _, _, cx| this.start_install(cx))),
                     ),
                 )
@@ -391,14 +392,14 @@ impl Render for InstallerView {
                     div()
                         .text_sm()
                         .text_color(muted)
-                        .child(if self.uninstall_mode { "Removing…" } else { "Installing…" }),
+                        .child(if self.uninstall_mode { text("Removing…", "Удаление…") } else { text("Installing…", "Установка…") }),
                 )
                 .into_any_element(),
             Screen::Done => {
                 let (headline, message): (&str, String) = match (&self.error, self.uninstall_mode) {
-                    (Some(error), _) => ("Something went wrong", error.clone()),
-                    (None, true) => ("All done", "OpenMouse Desktop has been removed.".to_string()),
-                    (None, false) => ("You're all set", "OpenMouse Desktop is installed and ready to go.".to_string()),
+                    (Some(error), _) => (text("Something went wrong", "Не удалось завершить операцию"), error.clone()),
+                    (None, true) => (text("All done", "Удаление завершено"), text("OpenMouse Studio has been removed.", "OpenMouse Studio удалена.").to_string()),
+                    (None, false) => (text("You're all set", "Установка завершена"), text("OpenMouse Studio is installed and ready to go.", "OpenMouse Studio готова к работе.").to_string()),
                 };
                 // Pops in with the same fade+rise as the step transition
                 // below, just keyed separately so it re-triggers on its own.
@@ -426,12 +427,12 @@ impl Render for InstallerView {
                         h_flex()
                             .gap_3()
                             .justify_end()
-                            .child(Button::new("close").label("Close").on_click(cx.listener(|_, _, window, _| window.remove_window())))
+                            .child(Button::new("close").label(text("Close", "Закрыть")).on_click(cx.listener(|_, _, window, _| window.remove_window())))
                             .when(self.error.is_none() && !self.uninstall_mode, |row| {
                                 row.child(
                                     Button::new("launch")
                                         .primary()
-                                        .label("Launch OpenMouse Desktop")
+                                        .label(text("Launch OpenMouse Studio", "Запустить OpenMouse Studio"))
                                         .on_click(cx.listener(|this, _, window, _| {
                                             this.launch_app();
                                             window.remove_window();
@@ -525,6 +526,11 @@ fn main() {
         // `Theme::change`/`Theme::update` mid-construction poisons first
         // render (same ordering the main app's `bin/main.rs` documents).
         let _ = cx.update_window(handle, |_, window, cx| {
+            window.set_window_title(if uninstall {
+                text("Uninstall OpenMouse Studio", "Удаление OpenMouse Studio")
+            } else {
+                text("OpenMouse Studio Setup", "Установка OpenMouse Studio")
+            });
             Theme::change(ThemeMode::Dark, Some(window), cx);
             openmouse_installer::colors::paint(cx);
         });

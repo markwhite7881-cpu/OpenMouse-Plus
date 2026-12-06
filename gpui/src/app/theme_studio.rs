@@ -1,6 +1,7 @@
 //! Visual CSS Theme Studio: create, live-preview, edit, save, and publish
 //! custom themes right inside the Marketplace page without touching raw files.
 
+use crate::app::widgets::ui_text;
 use super::*;
 use crate::marketplace::{
     build_theme_css, hsla_to_hex, parse_css_color, parse_css_theme, sanitize_id, CssTheme,
@@ -431,7 +432,7 @@ impl AppView {
         let missing = crate::marketplace::missing_theme_fields(&css);
         if !missing.is_empty() {
             self.show_toast(
-                format!("Complete all fields first - missing or invalid: {}", missing.join(", ")),
+                crate::ui_format!("Complete all fields first - missing or invalid: {}", "Заполните поля. Отсутствуют или недопустимы: {}", missing.join(", ")),
                 true,
                 cx,
             );
@@ -447,11 +448,11 @@ impl AppView {
                 if also_upload {
                     self.upload_local_theme(installed, cx);
                 } else {
-                    self.show_toast(format!("Saved & applied “{name}”"), false, cx);
+                    self.show_toast(crate::ui_format!("Saved & applied “{name}”", "Тема «{name}» сохранена и применена"), false, cx);
                 }
             }
             Err(err) => {
-                self.show_toast(format!("Couldn't save theme: {err}"), true, cx);
+                self.show_toast(crate::ui_format!("Couldn't save theme: {err}", "Не удалось сохранить тему: {err}", err = crate::i18n::tr(&err.to_string())), true, cx);
             }
         }
     }
@@ -472,7 +473,7 @@ impl AppView {
             .ghost()
             .compact()
             .icon(IconName::ArrowLeft)
-            .label("Marketplace")
+            .label(crate::i18n::text("Marketplace"))
             .on_click(cx.listener(|this, _, window, cx| {
                 this.close_theme_studio(window, cx);
             }));
@@ -493,7 +494,7 @@ impl AppView {
                     .child(
                         Button::new("studio-preview-live")
                             .compact()
-                            .label(if is_previewing { "Exit live preview" } else { "Preview on app" })
+                            .label(ui_text(if is_previewing { "Exit live preview" } else { "Preview on app" }))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if this.marketplace_preview.is_some() {
                                     this.set_preview_theme(None, window, cx);
@@ -507,7 +508,7 @@ impl AppView {
                             .compact()
                             .ghost()
                             .icon(IconName::Copy)
-                            .label("Copy CSS")
+                            .label(crate::i18n::text("Copy CSS"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(studio) = &this.theme_studio {
                                     let (_, css) = studio.current_css(cx);
@@ -523,7 +524,7 @@ impl AppView {
             .gap_2()
             .flex_wrap()
             .items_center()
-            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child("Presets"))
+            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child(crate::i18n::text("Presets")))
             .children(STUDIO_PRESETS.iter().map(|&(label, is_light, hexes)| {
                 let swatch_bg = parse_css_color(hexes[0]).unwrap_or(surface);
                 let swatch_accent = parse_css_color(hexes[6]).unwrap_or(accent);
@@ -547,7 +548,7 @@ impl AppView {
                             .border_2()
                             .border_color(swatch_accent),
                     )
-                    .child(div().text_xs().text_color(fg).child(label))
+                    .child(div().text_xs().text_color(fg).child(ui_text(label)))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.apply_studio_preset(is_light, hexes, window, cx);
                     }))
@@ -565,7 +566,7 @@ impl AppView {
                     .text_sm()
                     .when(!studio.is_light, |c| c.bg(Hsla { a: 0.22, ..accent }).font_weight(FontWeight::MEDIUM).text_color(fg))
                     .when(studio.is_light, |c| c.text_color(muted))
-                    .child("Dark")
+                    .child(crate::i18n::text("Dark"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         if let Some(s) = &mut this.theme_studio {
                             s.is_light = false;
@@ -583,7 +584,7 @@ impl AppView {
                     .text_sm()
                     .when(studio.is_light, |c| c.bg(Hsla { a: 0.22, ..accent }).font_weight(FontWeight::MEDIUM).text_color(fg))
                     .when(!studio.is_light, |c| c.text_color(muted))
-                    .child("Light")
+                    .child(crate::i18n::text("Light"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         if let Some(s) = &mut this.theme_studio {
                             s.is_light = true;
@@ -599,7 +600,7 @@ impl AppView {
                 .gap_1()
                 .flex_1()
                 .min_w(px(180.))
-                .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child(label))
+                .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child(ui_text(label)))
                 .child(Input::new(input))
         };
 
@@ -608,7 +609,7 @@ impl AppView {
                 h_flex()
                     .justify_between()
                     .items_center()
-                    .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Theme details"))
+                    .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::text("Theme details")))
                     .child(mode_toggle),
             )
             .child(
@@ -654,7 +655,7 @@ impl AppView {
                                     .justify_between()
                                     .items_center()
                                     .flex_wrap()
-                                    .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(fg).child(label))
+                                    .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(fg).child(ui_text(label)))
                                     .child(div().text_xs().text_color(muted).child(format!("--{var}"))),
                             )
                             .child(Input::new(input)),
@@ -668,8 +669,8 @@ impl AppView {
                     .flex()
                     .flex_col()
                     .gap_0p5()
-                    .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Palette"))
-                    .child(div().text_xs().text_color(muted).child("Enter any hex (#1e1e2e), rgb(), or hsl() color.")),
+                    .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::text("Palette")))
+                    .child(div().text_xs().text_color(muted).child(crate::i18n::text("Enter any hex (#1e1e2e), rgb(), or hsl() color."))),
             )
             .child(presets)
             .child(color_grid);
@@ -714,12 +715,12 @@ impl AppView {
                             .rounded_md()
                             .bg(Hsla { a: 0.18, ..p_accent })
                             .child(div().size(px(6.)).rounded_full().bg(p_accent))
-                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(p_fg).child("Overview")),
+                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(p_fg).child(crate::i18n::text("Overview"))),
                     )
-                    .child(div().px_2().text_xs().text_color(p_muted).child("Games"))
-                    .child(div().px_2().text_xs().text_color(p_muted).child("Marketplace"))
+                    .child(div().px_2().text_xs().text_color(p_muted).child(crate::i18n::text("Games")))
+                    .child(div().px_2().text_xs().text_color(p_muted).child(crate::i18n::text("Marketplace")))
                     .child(div().flex_1())
-                    .child(div().px_2().text_xs().text_color(p_muted).child("Settings")),
+                    .child(div().px_2().text_xs().text_color(p_muted).child(crate::i18n::text("Settings"))),
             )
             .child(
                 div()
@@ -740,13 +741,9 @@ impl AppView {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(p_fg)
                                     .truncate()
-                                    .child(if preview_title.trim().is_empty() {
-                                        "Live Preview".to_string()
-                                    } else {
-                                        preview_title
-                                    }),
+                                    .child(if preview_title.trim().is_empty() { crate::i18n::text("Live Preview").to_string() } else { preview_title }),
                             )
-                            .child(div().text_xs().text_color(p_muted).child("How your theme looks across the app")),
+                            .child(div().text_xs().text_color(p_muted).child(crate::i18n::text("How your theme looks across the app"))),
                     )
                     .child(
                         div()
@@ -774,7 +771,7 @@ impl AppView {
                                             .child("84%"),
                                     ),
                             )
-                            .child(div().text_xs().text_color(p_muted).child("800 DPI · 1000 Hz · Wireless"))
+                            .child(div().text_xs().text_color(p_muted).child(crate::i18n::text("800 DPI · 1000 Hz · Wireless")))
                             .child(
                                 h_flex()
                                     .gap_2()
@@ -792,7 +789,7 @@ impl AppView {
                                             .text_xs()
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(p_fg)
-                                            .child("Configure"),
+                                            .child(crate::i18n::text("Configure")),
                                     )
                                     .child(
                                         div()
@@ -807,7 +804,7 @@ impl AppView {
                                             .justify_center()
                                             .text_xs()
                                             .text_color(p_danger)
-                                            .child("Reset"),
+                                            .child(crate::i18n::text("Reset")),
                                     ),
                             ),
                     ),
@@ -819,7 +816,7 @@ impl AppView {
                 Button::new("studio-save-local")
                     .flex_1()
                     .primary()
-                    .label("Save & apply")
+                    .label(crate::i18n::text("Save & apply"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.save_studio_theme(false, window, cx);
                     })),
@@ -827,7 +824,7 @@ impl AppView {
             .child(
                 Button::new("studio-save-publish")
                     .flex_1()
-                    .label("Save & publish")
+                    .label(crate::i18n::text("Save & publish"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.save_studio_theme(true, window, cx);
                     })),
@@ -843,16 +840,16 @@ impl AppView {
                 h_flex()
                     .justify_between()
                     .items_center()
-                    .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("CSS editor"))
+                    .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::text("CSS editor")))
                     .child(
                         div()
                             .text_xs()
                             .text_color(if css_valid { muted } else { cx.theme().danger })
-                            .child(if css_valid {
+                            .child(ui_text(if css_valid {
                                 "Complete & synced"
                             } else {
                                 "Missing or invalid fields"
-                            }),
+                            })),
                     ),
             )
             .child(Editor::new(&studio.css_editor).h(px(240.)));
@@ -865,21 +862,21 @@ impl AppView {
             .flex_1()
             .child(
                 panel(cx)
-                    .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Live preview"))
+                    .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::text("Live preview")))
                     .child(live_mockup)
                     .when(!is_complete, |card| {
                         card.child(
                             div()
                                 .text_xs()
                                 .text_color(cx.theme().danger)
-                                .child(format!("Missing or invalid: {}", missing_fields.join(", "))),
+                                .child(crate::ui_format!("Missing or invalid: {}", "Пропущено или неверно: {}", missing_fields.join(", "))),
                         )
                     })
                     .child(actions)
                     .child(div().text_xs().text_color(muted).child(
                         match &self.settings.marketplace_session {
-                            Some(s) => format!("Publishing as {} (Discord verified).", s.username),
-                            None => "Publishing requires Discord sign-in to prevent spam and bot activity.".to_string(),
+                            Some(s) => crate::ui_format!("Publishing as {} (Discord verified).", "Публикация от имени {} (аккаунт подтверждён в Discord).", s.username),
+                            None => crate::i18n::text("Publishing requires Discord sign-in to prevent spam and bot activity.").to_owned(),
                         },
                     )),
             )

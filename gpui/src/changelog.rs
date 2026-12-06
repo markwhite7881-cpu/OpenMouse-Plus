@@ -192,9 +192,15 @@ pub fn split_kind(line: &str) -> (Option<Kind>, &str) {
 
 /// `2026-09-16` → `Sep 16, 2026`; anything unparseable comes back unchanged.
 pub fn display_date(iso: &str) -> String {
+    date_in_language(iso, crate::i18n::russian())
+}
+
+fn date_in_language(iso: &str, russian: bool) -> String {
+    const RU_MONTHS: [&str; 12] = ["января","февраля","марта","апреля","мая","июня","июля","августа","сентября","октября","ноября","декабря"];
     const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     let mut parts = iso.split('-');
     match (parts.next(), parts.next().and_then(|m| m.parse::<usize>().ok()), parts.next().and_then(|d| d.parse::<u32>().ok())) {
+        (Some(year), Some(month @ 1..=12), Some(day)) if russian => format!("{day} {} {year}", RU_MONTHS[month-1]),
         (Some(year), Some(month @ 1..=12), Some(day)) => format!("{} {day}, {year}", MONTHS[month - 1]),
         _ => iso.to_string(),
     }
@@ -233,8 +239,9 @@ mod tests {
 
     #[test]
     fn formats_dates() {
-        assert_eq!(display_date("2026-09-16"), "Sep 16, 2026");
-        assert_eq!(display_date("2026-01-05"), "Jan 5, 2026");
+        assert_eq!(date_in_language("2026-09-16", false), "Sep 16, 2026");
+        assert_eq!(date_in_language("2026-01-05", false), "Jan 5, 2026");
+        assert_eq!(date_in_language("2026-12-06", true), "6 декабря 2026");
         assert_eq!(display_date("soon"), "soon");
     }
 

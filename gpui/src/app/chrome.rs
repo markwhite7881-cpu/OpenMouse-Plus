@@ -1,5 +1,6 @@
 //! The window frame: sidebar, title bar and toast.
 
+use crate::app::widgets::ui_text;
 use super::*;
 
 /// Release stage label shown in the titlebar badge: every 0.x build is a
@@ -107,7 +108,7 @@ impl AppView {
                         } else {
                             cx.theme().muted_foreground
                         })
-                        .child(page.label()),
+                        .child(if page == Page::Supported && crate::i18n::russian() { "Совместимость" } else { crate::i18n::text(page.label()) }),
                 )
             });
         if mirror {
@@ -117,7 +118,7 @@ impl AppView {
             .cursor_pointer()
             .when(self.sidebar_collapsed, |row| {
                 row.tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(page.label()).build(window, cx)
+                    gpui_kit::component::tooltip::Tooltip::new(ui_text(page.label())).build(window, cx)
                 })
             })
             .bg(Hsla {
@@ -212,7 +213,7 @@ impl AppView {
                         .text_sm()
                         .text_color(ink)
                         .opacity(openness)
-                        .child(label),
+                        .child(ui_text(label)),
                 )
                 .when(available, |r| {
                     r.child(
@@ -231,8 +232,8 @@ impl AppView {
         }
         let hint = match page {
             Some(Page::Updates) => self.update_available.as_ref().map_or_else(
-                || format!("v{APP_VERSION} · Release notes"),
-                |info| format!("Update available · v{}", info.version),
+                || crate::ui_format!("v{APP_VERSION} · Release notes", "v{APP_VERSION} · Что нового"),
+                |info| crate::ui_format!("Update available · v{}", "Доступно обновление · v{}", info.version),
             ),
             Some(Page::About) => "Credits & sponsors".into(),
             None => "Help & Feedback · Join the community server".into(),
@@ -241,7 +242,7 @@ impl AppView {
         row.id(id)
             .cursor_pointer()
             .tooltip(move |window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(hint.clone()).build(window, cx)
+                gpui_kit::component::tooltip::Tooltip::new(ui_text(hint.clone())).build(window, cx)
             })
             .bg(Hsla {
                 a: self.motion.hover_alpha(id),
@@ -315,7 +316,7 @@ impl AppView {
                                 .text_xs()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(muted)
-                                .child(label),
+                                .child(ui_text(label)),
                         )
                     })
                     .when(openness < 1. && label == "Library", |header| {
@@ -438,16 +439,16 @@ impl AppView {
             .ghost()
             .compact()
             .icon(IconName::Menu)
-            .accessibility_label(if collapsed {
+            .accessibility_label(ui_text(if collapsed {
                 "Expand sidebar"
             } else {
                 "Collapse sidebar"
-            })
-            .tooltip(if collapsed {
+            }))
+            .tooltip(ui_text(if collapsed {
                 "Expand sidebar"
             } else {
                 "Collapse sidebar"
-            })
+            }))
             .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)));
         let badge_label = match release_stage(APP_VERSION) {
             "Public" => format!("v{APP_VERSION}"),
@@ -485,7 +486,7 @@ impl AppView {
                     .font_weight(FontWeight::BOLD)
                     .text_color(fg)
                     .text_size(px(15.))
-                    .child("OpenMouse"),
+                    .child("OpenMouse Studio"),
             );
         h_flex()
             .items_center()
@@ -521,7 +522,7 @@ impl AppView {
                         .border_color(border)
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
-                        .child(badge_label),
+                        .child(ui_text(badge_label)),
                 )
             })
     }
@@ -559,7 +560,7 @@ impl AppView {
                     (!toast.error)
                         .then(|| Icon::new(IconName::Check).size(px(16.)).text_color(accent)),
                 )
-                .child(toast.text.clone());
+                .child(ui_text(toast.text.clone()));
             Some(
                 div()
                     .absolute()

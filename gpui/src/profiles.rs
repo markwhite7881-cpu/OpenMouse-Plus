@@ -82,7 +82,7 @@ impl GameProfile {
                 parts.push(format!("+{extra} more"));
             }
         }
-        parts.join(", ")
+        parts.into_iter().map(|part| crate::i18n::tr(&part)).collect::<Vec<_>>().join(", ")
     }
 
     /// The shape `applyProfile` (shared JS) takes.

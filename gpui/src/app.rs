@@ -227,6 +227,7 @@ pub struct AppView {
     credits: crate::credits::Credits,
     credits_refreshed: bool,
     /// Search box on the Supported devices page, made the first time the page renders.
+    support_catalog_open: bool,
     supported_search: Option<(Entity<InputState>, Subscription)>,
     /// Brand chip picked on the Supported devices page; `None` shows every brand.
     supported_brand: Option<String>,
@@ -385,6 +386,7 @@ impl AppView {
             checking_for_updates: false,
             credits: crate::credits::load(),
             credits_refreshed: false,
+            support_catalog_open: false,
             supported_search: None,
             supported_brand: None,
             supported_kind: String::new(),
@@ -608,6 +610,7 @@ impl Default for AppView {
             checking_for_updates: false,
             credits: crate::credits::load(),
             credits_refreshed: false,
+            support_catalog_open: false,
             supported_search: None,
             supported_brand: None,
             supported_kind: String::new(),
@@ -738,9 +741,9 @@ impl AppView {
                 let connected = enabled && result.is_ok();
                 v.discord_error = result.err().map(|error| {
                     if enabled {
-                        format!("Discord Rich Presence is on but unavailable: {error}. Is Discord running?")
+                        crate::ui_format!("Discord Rich Presence is on but unavailable: {error}. Is Discord running?", "Статус Discord включён, но недоступен: {error}. Запущен ли Discord?", error = crate::i18n::tr(&error.to_string()))
                     } else {
-                        format!("Could not disconnect from Discord: {error}")
+                        crate::ui_format!("Could not disconnect from Discord: {error}", "Не удалось выйти из Discord: {error}", error = crate::i18n::tr(&error.to_string()))
                     }
                 });
                 if connected {
@@ -864,13 +867,13 @@ impl AppView {
         }
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
-        let amber = hsla(38.0 / 360.0, 0.92, 0.50, 1.0);
+        let amber = crate::theme::diagnostic_color(hsla(38.0 / 360.0, 0.92, 0.50, 1.0));
 
         let names: Vec<&str> = self.conflicting_apps.iter().map(|a| a.name).collect();
         let title = if names.len() == 1 {
-            format!("{} is running in the background", names[0])
+            crate::ui_format!("{} is running in the background", "{} работает в фоне", names[0])
         } else {
-            format!("{} are running in the background", names.join(" and "))
+            crate::ui_format!("{} are running in the background", "{} работают в фоне", names.join(" and "))
         };
         let proc_hint: Vec<String> = self
             .conflicting_apps
@@ -919,8 +922,8 @@ impl AppView {
                                     div()
                                         .text_xs()
                                         .text_color(muted)
-                                        .child(format!(
-                                            "Running manufacturer software alongside OpenMouse can cause settings to freeze, time out, or revert. Close it from the system tray or Task Manager ({}).",
+                                        .child(crate::ui_format!(
+                                            "Running manufacturer software alongside OpenMouse can cause settings to freeze, time out, or revert. Close it from the system tray or Task Manager ({}).", "Программа производителя может мешать OpenMouse применять настройки. Закройте её через область уведомлений или диспетчер задач ({}).",
                                             proc_hint.join(", ")
                                         )),
                                 ),
@@ -933,7 +936,7 @@ impl AppView {
                                 .child(
                                     Button::new("conflict-recheck")
                                         .compact()
-                                        .label("Recheck")
+                                        .label(crate::i18n::text("Recheck"))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.check_conflicting_apps(cx);
                                         })),
@@ -941,7 +944,7 @@ impl AppView {
                                 .child(
                                     Button::new("conflict-dismiss")
                                         .compact()
-                                        .label("Dismiss")
+                                        .label(crate::i18n::text("Dismiss"))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.conflict_alert_dismissed = true;
                                             cx.notify();
@@ -986,7 +989,7 @@ impl AppView {
         if page == Page::UsbMap {
             return self.render_usb_map(cx);
         }
-        self.render_supported(cx)
+        if self.support_catalog_open { self.render_supported(cx) } else { self.render_support(cx) }
     }
 }
 

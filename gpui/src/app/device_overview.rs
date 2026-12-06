@@ -2,6 +2,7 @@
 //! about itself, and its battery over this session. Only what the mouse reports
 //! is shown.
 
+use crate::app::widgets::ui_text;
 use super::*;
 use super::widgets::panel;
 
@@ -39,14 +40,14 @@ impl AppView {
                                         .text_sm()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(fg)
-                                        .child(title),
+                                        .child(ui_text(title)),
                                 )
-                                .child(div().text_sm().text_color(muted).child(note)),
+                                .child(div().text_sm().text_color(muted).child(ui_text(note))),
                         )
                         .child(
                             Button::new("status-banner-reconnect")
                                 .compact()
-                                .label("Reconnect")
+                                .label(crate::i18n::text("Reconnect"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.connect_tile(&key_owned, false, cx);
                                 })),
@@ -63,8 +64,8 @@ impl AppView {
             col = col.child(self.motion.row(banner));
         }
         if let Some(game) = self.locked_game() {
-            col = col.child(self.motion.row(div().text_sm().text_color(muted).child(format!(
-                "Locked while {game} is running - these are your game profile's settings, and they're editable again once the game closes."
+            col = col.child(self.motion.row(div().text_sm().text_color(muted).child(crate::ui_format!(
+                "Locked while {game} is running - these are your game profile's settings, and they're editable again once the game closes.", "Пока работает {game}, действуют настройки её профиля. Их можно будет изменить после выхода."
             ))));
         }
         if let Some(quick) = self.render_quick_settings(r, cx) {
@@ -83,7 +84,7 @@ impl AppView {
             if r.polling_read_only {
                 facts.push(("Polling rate", "Perfect Polling".to_string()));
             } else if let Some(rate) = r.polling_hz {
-                facts.push(("Polling rate", format!("{rate:.0} Hz")));
+                facts.push(("Polling rate", crate::ui_format!("{rate:.0} Hz", "{rate:.0} Гц")));
             }
         }
         if let Some(mode) = &r.mode {
@@ -109,7 +110,7 @@ impl AppView {
                         .gap_4()
                         .text_sm()
                         .child(div().min_w(px(98.)).text_color(muted).child(name))
-                        .child(div().min_w_0().flex_1().text_right().font_weight(FontWeight::MEDIUM).text_color(fg).child(value)),
+                        .child(div().min_w_0().flex_1().text_right().font_weight(FontWeight::MEDIUM).text_color(fg).child(ui_text(value))),
                 );
             }
             col = col.child(self.motion.row(card));
@@ -123,7 +124,7 @@ impl AppView {
             col = col.child(self.motion.row(div().text_sm().text_color(muted).child(self.progress_label("Applying…"))));
         }
         if let Some(error) = &self.devices.write_error {
-            col = col.child(self.motion.row(div().text_sm().text_color(cx.theme().danger).child(format!("Could not apply: {error}"))));
+            col = col.child(self.motion.row(div().text_sm().text_color(cx.theme().danger).child(crate::ui_format!("Could not apply: {error}", "Не удалось применить: {error}", error = crate::i18n::tr(&error.to_string())))));
         }
         col.into_any_element()
     }
@@ -151,7 +152,7 @@ impl AppView {
             };
             let nudge = |id: &'static str, label: &'static str, by: f64, cx: &mut Context<Self>| {
                 let options = options.clone();
-                Button::new(id).compact().label(label).on_click(cx.listener(move |this, _, _, cx| {
+                Button::new(id).compact().label(ui_text(label)).on_click(cx.listener(move |this, _, _, cx| {
                     let from = this.devices.dpi_pending.or(this.devices.staged.dpi).unwrap_or(current);
                     let next = if by > 0.0 {
                         options.iter().copied().find(|o| *o > from).unwrap_or(from + by)
@@ -199,7 +200,7 @@ impl AppView {
             for rate in r.polling_rates.iter().copied() {
                 chips = chips.child(self.chip(
                     format!("overview-poll-{rate}"),
-                    format!("{rate} Hz"),
+                    crate::ui_format!("{rate} Hz", "{rate} Гц"),
                     shown == Some(rate),
                     cx,
                     move |this, cx| {
@@ -272,7 +273,7 @@ impl AppView {
 }
 
 pub(super) fn card_title(title: &'static str, cx: &App) -> Div {
-    div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(cx.theme().foreground).child(title)
+    div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(cx.theme().foreground).child(ui_text(title))
 }
 
 fn quick_row(label: &'static str, control: Div, cx: &App) -> Div {
@@ -281,6 +282,6 @@ fn quick_row(label: &'static str, control: Div, cx: &App) -> Div {
         .items_start()
         .gap_3()
         .py_1()
-        .child(div().w(px(118.)).pt_1().text_sm().font_weight(FontWeight::MEDIUM).text_color(cx.theme().foreground).child(label))
+        .child(div().w(px(118.)).pt_1().text_sm().font_weight(FontWeight::MEDIUM).text_color(cx.theme().foreground).child(ui_text(label)))
         .child(control.flex_1().min_w(px(200.)).max_w_full())
 }

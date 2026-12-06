@@ -119,7 +119,7 @@ impl AppView {
                             .then(|| div().text_xs().text_color(muted).truncate().child(app.title.clone())),
                     ),
             )
-            .children(self.listed_as(app).then(|| div().text_xs().text_color(muted).child("In library")))
+            .children(self.listed_as(app).then(|| div().text_xs().text_color(muted).child(crate::i18n::text("In library"))))
             .child(Icon::new(IconName::ChevronRight).size(px(15.)).text_color(muted));
         let Some(round) = round else { return row.into_any_element() };
         let picked = app.clone();
@@ -143,7 +143,7 @@ impl AppView {
         let picker = self.app_picker.as_ref()?;
         let active_round = picker.active().then_some(picker.round);
         let muted = cx.theme().muted_foreground;
-        let note = |text: &'static str| div().p_4().text_sm().text_color(muted).child(text);
+        let note = |text: &'static str| div().p_4().text_sm().text_color(muted).child(crate::i18n::text(text));
         let list_height = (window.viewport_size().height.as_f32() - 260.).clamp(64., 420.);
         let list = div().flex().flex_col().flex_none();
         let list = match &picker.apps {
@@ -171,12 +171,12 @@ impl AppView {
             .border_t_1().border_color(cx.theme().border);
         let footer = footer
             .child(Button::new("picker-browse")
-                .ghost().icon(IconName::FolderOpen).label("Browse files…").tab_stop(active_round.is_some())
+                .ghost().icon(IconName::FolderOpen).label(crate::i18n::text("Browse files…")).tab_stop(active_round.is_some())
                 .when_some(active_round, |button, round| button.on_click(cx.listener(move |this, _, _, cx| {
                     if this.close_picker_round(round, cx) { this.choose_custom_game(cx); }
                 }))))
             .child(Button::new("picker-cancel")
-                .label("Cancel").tab_stop(active_round.is_some())
+                .label(crate::i18n::text("Cancel")).tab_stop(active_round.is_some())
                 .when_some(active_round, |button, round| button.on_click(cx.listener(move |this, _, _, cx| {
                     this.close_picker_round(round, cx);
                 }))));
@@ -215,8 +215,8 @@ impl AppView {
                                 )
                                 .child(
                                     div().flex().flex_col().gap_0p5()
-                                        .child(div().text_size(px(21.)).font_weight(FontWeight::SEMIBOLD).child("Add a game or app"))
-                                        .child(div().text_sm().text_color(muted).child("Select an open application to edit its profile.")),
+                                        .child(div().text_size(px(21.)).font_weight(FontWeight::SEMIBOLD).child(crate::i18n::text("Add a game or app")))
+                                        .child(div().text_sm().text_color(muted).child(crate::i18n::text("Select an open application to edit its profile."))),
                                 ),
                         )
                         .child(

@@ -1,4 +1,4 @@
-//! Add/Remove Programs entry (`HKCU\...\Uninstall\OpenMouseDesktop`) - same
+//! Add/Remove Programs entry (`HKCU\...\Uninstall\OpenMouseStudio`) - same
 //! `winreg` crate and per-user `HKEY_CURRENT_USER` pattern already used by
 //! `gpui/src/autostart.rs` for the Run-key entry.
 
@@ -8,7 +8,7 @@ mod imp {
     use winreg::RegKey;
     use winreg::enums::HKEY_CURRENT_USER;
 
-    const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\OpenMouseDesktop";
+    const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\OpenMouseStudio";
     const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
     pub fn write() -> Result<(), String> {
@@ -23,7 +23,7 @@ mod imp {
 
         key.set_value("DisplayName", &paths::APP_DISPLAY_NAME.to_string()).map_err(|e| e.to_string())?;
         key.set_value("DisplayVersion", &paths::APP_VERSION.to_string()).map_err(|e| e.to_string())?;
-        key.set_value("Publisher", &"OpenMouse Project".to_string()).map_err(|e| e.to_string())?;
+        key.set_value("Publisher", &"OpenMouse Studio".to_string()).map_err(|e| e.to_string())?;
         key.set_value("InstallLocation", &install_dir).map_err(|e| e.to_string())?;
         key.set_value("DisplayIcon", &format!("{app_exe},0")).map_err(|e| e.to_string())?;
         key.set_value("UninstallString", &format!("\"{uninstaller}\" {}", crate::UNINSTALL_ARG)).map_err(|e| e.to_string())?;
@@ -37,7 +37,8 @@ mod imp {
     pub fn installed_location() -> Option<std::path::PathBuf> {
         let key = RegKey::predef(HKEY_CURRENT_USER).open_subkey(UNINSTALL_KEY).ok()?;
         let dir: String = key.get_value("InstallLocation").ok()?;
-        (!dir.trim().is_empty()).then(|| dir.into())
+        let path = std::path::PathBuf::from(dir);
+        (path.is_absolute() && path.file_name().is_some_and(|name| name.eq_ignore_ascii_case(paths::APP_DISPLAY_NAME))).then_some(path)
     }
 
     pub fn remove() -> Result<(), String> {

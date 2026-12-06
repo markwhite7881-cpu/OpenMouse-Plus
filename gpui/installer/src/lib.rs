@@ -1,9 +1,11 @@
 pub mod colors;
 pub mod devices;
+pub mod language;
 pub mod paths;
 pub mod payload;
 pub mod registry;
 pub mod shortcuts;
+use language::text;
 
 /// Passed to the copy of this binary left in the install directory, so the
 /// Add/Remove Programs `UninstallString` can run the exact same .exe in its
@@ -12,7 +14,7 @@ pub const UNINSTALL_ARG: &str = "--uninstall";
 
 /// Passed by the running app's in-app updater: installs silently over the
 /// existing copy (waiting for / closing the running app if needed) and
-/// relaunches OpenMouse Desktop.
+/// relaunches OpenMouse Studio.
 pub const UPDATE_ARG: &str = "--update";
 
 /// One step of the install, reported back to the UI as it runs.
@@ -38,36 +40,32 @@ pub fn install(desktop_shortcut: bool, mut report: impl FnMut(StepUpdate)) -> Re
 
     let dir = paths::install_dir();
     step(
-        "Creating install folder",
-        std::fs::create_dir_all(&dir).map_err(|e| format!("couldn't create {}: {e}", dir.display())),
+        text("Creating install folder", "Создаём папку программы"),
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{} {}: {e}", text("Could not create folder", "Не удалось создать папку"), dir.display())),
         &mut report,
     )?;
 
     step(
-        "Installing OpenMouse Desktop",
+        text("Installing OpenMouse Studio", "Устанавливаем OpenMouse Studio"),
         payload::app_exe()
             .and_then(|bytes| write_with_retry(&paths::app_exe_path(), &bytes))
             .and_then(|()| payload::app_pdb())
-            .and_then(|bytes| write_with_retry(&paths::app_pdb_path(), &bytes))
-            .map(|()| {
-                // Remove legacy pre-1.0 binary name if upgrading in place.
-                let _ = std::fs::remove_file(dir.join("openmouse-gpui.exe"));
-            }),
+            .and_then(|bytes| write_with_retry(&paths::app_pdb_path(), &bytes)),
         &mut report,
     )?;
 
     step(
-        "Installing the uninstaller",
+        text("Installing the uninstaller", "Добавляем программу удаления"),
         std::env::current_exe()
             .map_err(|e| e.to_string())
             .and_then(|self_exe| std::fs::copy(self_exe, paths::uninstaller_exe_path()).map_err(|e| e.to_string()).map(|_| ())),
         &mut report,
     )?;
 
-    step("Adding Start Menu shortcut", shortcuts::create_start_menu(), &mut report)?;
+    step(text("Adding Start Menu shortcut", "Добавляем ярлык в меню «Пуск»"), shortcuts::create_start_menu(), &mut report)?;
 
     if desktop_shortcut {
-        step("Adding Desktop shortcut", shortcuts::create_desktop(), &mut report)?;
+        step(text("Adding Desktop shortcut", "Добавляем ярлык на рабочий стол"), shortcuts::create_desktop(), &mut report)?;
     }
 
     // Registry last: if anything above failed, Add/Remove Programs never
@@ -86,15 +84,13 @@ pub fn uninstall() -> Result<(), String> {
     stop_running_app();
     remove_file_with_retry(&paths::app_exe_path())?;
     let _ = remove_file_with_retry(&paths::app_pdb_path());
-    let _ = remove_file_with_retry(&paths::install_dir().join("openmouse-gpui.exe"));
 
     shortcuts::remove_start_menu();
     shortcuts::remove_desktop();
     registry::remove()
 }
 
-/// Deletes the app's settings and data folders, after [`uninstall`]. Tries
-/// every folder and names each one that could not go.
+/// Remove downloaded Studio updates when explicitly requested on uninstall.
 pub fn delete_data() -> Result<(), String> {
     let failed: Vec<String> = paths::data_dirs()
         .into_iter()
@@ -106,7 +102,7 @@ pub fn delete_data() -> Result<(), String> {
     if failed.is_empty() {
         Ok(())
     } else {
-        Err(format!("OpenMouse Desktop was removed, but some of its data couldn't be. {}", failed.join("; ")))
+        Err(format!("{} {}", text("Studio was removed, but some downloads could not be removed.", "Studio удалена. Не удалось очистить некоторые загрузки."), failed.join(", ")))
     }
 }
 
@@ -117,13 +113,17 @@ pub fn delete_data() -> Result<(), String> {
 pub fn spawn_self_delete(install_dir: &std::path::Path) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    // Pass the path via an environment variable and use `raw_arg` so paths
-    // with spaces (e.g. `OpenMouse Desktop`) are never mangled by Rust's
-    // C-runtime quote escaping when handed to `cmd.exe`.
-    let _ = std::process::Command::new("cmd")
+    if !install_dir.is_absolute() || !install_dir.file_name().is_some_and(|name| name.eq_ignore_ascii_case(paths::APP_DISPLAY_NAME)) {
+        return;
+    }
+    // Delete the uninstaller once Windows releases the executable. A
+    // non-recursive directory removal preserves files added by the user.
+    let _ = std::process::Command::new("powershell.exe")
         .current_dir(std::env::temp_dir())
-        .env("OPENMOUSE_DELETE_DIR", install_dir)
-        .raw_arg(r#"/C for /L %i in (1,1,30) do @(rmdir /s /q "%OPENMOUSE_DELETE_DIR%" 2>nul & if not exist "%OPENMOUSE_DELETE_DIR%" exit /b 0 & ping -n 2 127.0.0.1 >nul)"#)
+        .env("OPENMOUSE_STUDIO_UNINSTALLER", install_dir.join(paths::UNINSTALL_EXE_NAME))
+        .env("OPENMOUSE_STUDIO_DIRECTORY", install_dir)
+        .args(["-NoProfile", "-NonInteractive", "-Command",
+            r#"for ($attempt=0; $attempt -lt 30; $attempt++) { try { [IO.File]::Delete($env:OPENMOUSE_STUDIO_UNINSTALLER); break } catch { Start-Sleep -Seconds 1 } }; try { [IO.Directory]::Delete($env:OPENMOUSE_STUDIO_DIRECTORY, $false) } catch {}"#])
         .creation_flags(CREATE_NO_WINDOW)
         .spawn();
 }
@@ -146,16 +146,26 @@ fn remove_file_with_retry(path: &std::path::Path) -> Result<(), String> {
             }
         }
     }
-    Err(format!("couldn't remove {}: {last_err}", path.display()))
+    Err(format!("{} {}: {last_err}", text("Could not remove", "Не удалось удалить"), path.display()))
 }
 
-/// Writes `bytes` to `path`, closing a running `openmouse-gpui.exe` and
-/// retrying briefly if Windows holds a file lock on the existing binary.
+/// Stage each file beside the destination. A full disk or failed transfer
+/// leaves the previous executable available for the next launch.
 fn write_with_retry(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let temporary = path.with_extension(format!("{}.installing", std::process::id()));
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true)
+        .open(&temporary).map_err(|e| format!("{} {}: {e}", text("Could not create", "Не удалось создать"), temporary.display()))?;
+    let ready = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(e) = ready {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(format!("{} {}: {e}", text("Could not prepare", "Не удалось подготовить"), path.display()));
+    }
     let mut killed = false;
     let mut last_err = String::new();
     for attempt in 0..12 {
-        match std::fs::write(path, bytes) {
+        match std::fs::rename(&temporary, path) {
             Ok(()) => return Ok(()),
             Err(e) => {
                 last_err = e.to_string();
@@ -167,20 +177,43 @@ fn write_with_retry(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> 
             }
         }
     }
-    Err(format!("couldn't write {}: {last_err}", path.display()))
+    let _ = std::fs::remove_file(temporary);
+    Err(format!("{} {}: {last_err}", text("Could not write", "Не удалось записать"), path.display()))
 }
 
 #[cfg(windows)]
 fn stop_running_app() {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    for image in [payload::APP_EXE_NAME, "openmouse-gpui.exe"] {
-        let _ = std::process::Command::new("taskkill")
-            .args(["/IM", image, "/F"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .status();
-    }
+    let _ = std::process::Command::new("powershell.exe")
+        .env("OPENMOUSE_STUDIO_EXECUTABLE", paths::app_exe_path())
+        .args(["-NoProfile", "-NonInteractive", "-Command",
+            r#"Get-Process -Name 'OpenMouse Studio' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $env:OPENMOUSE_STUDIO_EXECUTABLE } | Stop-Process -Force"#])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
 }
 
 #[cfg(not(windows))]
 fn stop_running_app() {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn updates_replace_the_installed_file_only_after_staging_succeeds() {
+        let root = std::env::temp_dir().join(format!("openmouse-studio-upgrade-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join(payload::APP_EXE_NAME);
+        write_with_retry(&file, b"first release").unwrap();
+        let stage = file.with_extension(format!("{}.installing", std::process::id()));
+        std::fs::write(&stage, b"occupied").unwrap();
+        assert!(write_with_retry(&file, b"invalid").is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), b"first release");
+        std::fs::remove_file(stage).unwrap();
+        write_with_retry(&file, b"next release").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"next release");
+        std::fs::remove_file(file).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
+}

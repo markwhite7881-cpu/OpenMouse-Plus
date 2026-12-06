@@ -5,7 +5,7 @@
 
 #[cfg(windows)]
 mod imp {
-    use crate::paths;
+    use crate::{language::text, paths};
     use std::path::Path;
 
     fn write_lnk(target: &Path, link: &Path) -> Result<(), String> {
@@ -17,12 +17,12 @@ mod imp {
     }
 
     pub fn create_start_menu() -> Result<(), String> {
-        let link = paths::start_menu_shortcut_path().ok_or("no Start Menu folder")?;
+        let link = paths::start_menu_shortcut_path().ok_or(text("Start menu folder not found.", "Папка меню «Пуск» не найдена."))?;
         write_lnk(&paths::app_exe_path(), &link)
     }
 
     pub fn create_desktop() -> Result<(), String> {
-        let link = paths::desktop_shortcut_path().ok_or("no Desktop folder")?;
+        let link = paths::desktop_shortcut_path().ok_or(text("Desktop folder not found.", "Папка рабочего стола не найдена."))?;
         write_lnk(&paths::app_exe_path(), &link)
     }
 

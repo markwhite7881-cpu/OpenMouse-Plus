@@ -1,6 +1,7 @@
 //! Controls that take typing: a name in a box, or a keyboard shortcut heard
 //! from a key press.
 
+use crate::app::widgets::ui_text;
 use super::receiver_panel::combination;
 use super::*;
 use crate::hid::ControlSpec;
@@ -116,14 +117,14 @@ impl AppView {
         };
         let state = state.clone();
         let (id, most) = (c.id.clone(), c.max.map(|m| m as usize));
-        let save = Button::new(SharedString::from(format!("save-{id}"))).compact().label("Save").on_click(cx.listener({
+        let save = Button::new(SharedString::from(format!("save-{id}"))).compact().label(crate::i18n::text("Save")).on_click(cx.listener({
             let state = state.clone();
             move |this, _, _, cx| {
                 let text = state.read(cx).value().trim().to_string();
                 if text.is_empty() {
                     this.show_toast("Type a name first.", true, cx);
                 } else if most.is_some_and(|most| text.chars().count() > most) {
-                    this.show_toast(format!("Use at most {} characters.", most.unwrap_or_default()), true, cx);
+                    this.show_toast(crate::ui_format!("Use at most {} characters.", "Не более {} символов.", most.unwrap_or_default()), true, cx);
                 } else {
                     this.set_control(id.clone(), json!(text), cx);
                 }
@@ -163,7 +164,7 @@ impl AppView {
 
     pub(super) fn open_control_file(&mut self, id: String, cx: &mut Context<Self>) {
         let Some(key) = self.devices.tiles.get(self.devices.selected).map(|t| t.key.clone()) else { return };
-        let picked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Load".into()) });
+        let picked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some(crate::i18n::text("Load").into()) });
         cx.spawn(async move |view, cx| {
             let Ok(Ok(Some(paths))) = picked.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
@@ -189,7 +190,7 @@ impl AppView {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Select image or GIF".into()),
+            prompt: Some(crate::i18n::text("Select image or GIF").into()),
         });
         cx.spawn(async move |view, cx| {
             let Ok(Ok(Some(mut paths))) = picked.await else { return };
@@ -222,7 +223,7 @@ impl AppView {
         let paths: Vec<std::path::PathBuf> = slots.into_iter().flatten().collect();
         let count = paths.len();
         self.show_toast(
-            format!("Encoding and uploading {count} visual{} to dongle…", if count == 1 { "" } else { "s" }),
+            if crate::i18n::russian() { format!("Подготовка и передача изображений на донгл: {count}…") } else { format!("Encoding and uploading {count} visual{} to dongle…", if count == 1 { "" } else { "s" }) },
             false,
             cx,
         );
@@ -262,11 +263,11 @@ impl AppView {
             .border_color(border);
 
         for slot in 0..6 {
-            let title = if slot == 0 { "Main".to_string() } else { format!("Random {slot}") };
+            let title = if slot == 0 { "Main".to_string() } else { crate::ui_format!("Random {slot}", "Случайное {slot}") };
             let picked = slots.and_then(|s| s[slot].as_ref());
             let file_label = picked
                 .and_then(|p| p.file_name().and_then(|n| n.to_str()).map(str::to_string))
-                .unwrap_or_else(|| if slot == 0 { "Required".to_string() } else { "Optional".to_string() });
+                .unwrap_or_else(|| crate::i18n::text(if slot == 0 { "Required" } else { "Optional" }).to_owned());
             let has_file = picked.is_some();
             let preview = div()
                 .w(px(64.))
@@ -305,7 +306,7 @@ impl AppView {
                                 .text_xs()
                                 .font_weight(if slot == 0 { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
                                 .text_color(if slot == 0 { fg } else { muted })
-                                .child(title),
+                                .child(ui_text(title)),
                         )
                         .child(
                             div()
@@ -325,7 +326,7 @@ impl AppView {
                             Button::new(SharedString::from(format!("clear-img-{slot_key}-{slot}")))
                                 .compact()
                                 .ghost()
-                                .label("Clear")
+                                .label(crate::i18n::text("Clear"))
                                 .disabled(disabled)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.clear_dongle_slot(&clear_key, slot, cx);
@@ -334,7 +335,7 @@ impl AppView {
                         .child(
                             Button::new(SharedString::from(format!("pick-img-{slot_key}-{slot}")))
                                 .compact()
-                                .label(if has_file { "Change" } else { "Pick" })
+                                .label(ui_text(if has_file { "Change" } else { "Pick" }))
                                 .disabled(disabled)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.pick_dongle_slot(pick_key.clone(), slot, cx);
@@ -382,7 +383,7 @@ impl AppView {
         let id = c.id.clone();
         let assign = Button::new(SharedString::from(format!("assign-{id}")))
             .compact()
-            .label("Assign")
+            .label(crate::i18n::text("Assign"))
             .disabled(heard.is_none())
             .on_click(cx.listener(move |this, _, _, cx| {
                 if let Some((_, text)) = this.text_controls.heard.take() {
@@ -403,19 +404,19 @@ fn encode_dongle_images(paths: Vec<std::path::PathBuf>) -> Result<serde_json::Va
     const HEIGHT: u32 = 170;
 
     if paths.len() > MAX_SLOTS {
-        return Err(format!("Pick at most {MAX_SLOTS} images (1 Main + up to 5 Random)."));
+        return Err(crate::ui_format!("Pick at most {MAX_SLOTS} images (1 Main + up to 5 Random).", "Выберите до {MAX_SLOTS} изображений: одно основное и до пяти случайных."));
     }
 
     let mut total_bytes = 0usize;
     let mut out = Vec::with_capacity(paths.len());
     for path in paths {
-        let file = std::fs::File::open(&path).map_err(|_| format!("Couldn't open {}.", path.display()))?;
+        let file = std::fs::File::open(&path).map_err(|_| crate::ui_format!("Couldn't open {}.", "Не удалось открыть {}.", path.display()))?;
         let mut raw = Vec::new();
         file.take((MAX_INPUT_BYTES + 1) as u64)
             .read_to_end(&mut raw)
-            .map_err(|_| format!("Couldn't read {}.", path.display()))?;
+            .map_err(|_| crate::ui_format!("Couldn't read {}.", "Не удалось прочитать {}.", path.display()))?;
         if raw.len() > MAX_INPUT_BYTES {
-            return Err(format!("{} is too large (max 32 MB per file).", path.display()));
+            return Err(crate::ui_format!("{} is too large (max 32 MB per file).", "Файл {} слишком велик. Максимальный размер — 32 МБ.", path.display()));
         }
         let is_gif = raw.len() >= 10 && (&raw[..6] == b"GIF87a" || &raw[..6] == b"GIF89a");
         let (width, height, format, payload) = if is_gif {
@@ -425,12 +426,12 @@ fn encode_dongle_images(paths: Vec<std::path::PathBuf>) -> Result<serde_json::Va
                 (w, h, "gif", raw)
             } else {
                 let resized_gif = resize_gif_to_dongle(&raw, WIDTH, HEIGHT)
-                    .map_err(|e| format!("Couldn't resize GIF {}: {e}", path.display()))?;
+                    .map_err(|e| crate::ui_format!("Couldn't resize GIF {}: {e}", "Не удалось изменить размер GIF {}: {e}", path.display()))?;
                 (WIDTH, HEIGHT, "gif", resized_gif)
             }
         } else {
             let img = image::load_from_memory(&raw)
-                .map_err(|_| format!("Couldn't decode {} as an image or GIF.", path.display()))?;
+                .map_err(|_| crate::ui_format!("Couldn't decode {} as an image or GIF.", "Не удалось прочитать {} как изображение или GIF.", path.display()))?;
             // Crop to target aspect ratio before resizing so extreme aspect ratios
             // (e.g. 1x65535) never allocate a giant intermediate buffer.
             let (src_w, src_h) = (img.width().max(1), img.height().max(1));

@@ -13,7 +13,7 @@
 /// Passed on the command line by the OS entry (same flag as the Tauri app).
 pub const ARG: &str = "--autostart";
 
-const NAME: &str = "OpenMouse Desktop";
+const NAME: &str = "OpenMouse Studio";
 
 fn exe() -> Result<std::path::PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| format!("could not locate the app: {e}"))?;
@@ -43,7 +43,7 @@ pub fn refresh() {
 mod imp {
     use super::*;
 
-    const LABEL: &str = "app.openmouse.desktop";
+    const LABEL: &str = "app.openmouse.studio";
 
     fn plist_path() -> Result<std::path::PathBuf, String> {
         dirs::home_dir()
@@ -129,7 +129,7 @@ mod imp {
 
     fn entry_path() -> Result<std::path::PathBuf, String> {
         dirs::config_dir()
-            .map(|c| c.join("autostart").join("openmouse.desktop"))
+            .map(|c| c.join("autostart").join("openmouse-studio.desktop"))
             .ok_or_else(|| "no config directory".to_string())
     }
 

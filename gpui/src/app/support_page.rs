@@ -1,5 +1,6 @@
 //! Hardware detected by the desktop driver and the protocol catalogs bundled with this build.
 
+use crate::app::widgets::ui_text;
 use super::*;
 use gpui_kit::component::collapsible::Collapsible;
 use std::sync::LazyLock;
@@ -74,10 +75,10 @@ impl RenderOnce for ProtocolCard {
                         div()
                             .text_base()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(self.title),
+                            .child(ui_text(self.title)),
                     )
-                    .child(div().text_xs().text_color(muted).child(format!(
-                        "Version {} · {} documented protocol families",
+                    .child(div().text_xs().text_color(muted).child(crate::ui_format!(
+                        "Version {} · {} documented protocol families", "Версия {} · Описано семейств протоколов: {}",
                         self.protocol.version,
                         families.len()
                     ))),
@@ -85,7 +86,7 @@ impl RenderOnce for ProtocolCard {
             .child(
                 Button::new((ElementId::from(self.id), "browse"))
                     .compact()
-                    .label(if open { "Hide list" } else { "Browse list" })
+                    .label(ui_text(if open { "Hide list" } else { "Browse list" }))
                     .disabled(families.is_empty())
                     .on_click(move |_, _, cx| {
                         expanded.update(cx, |value, cx| {
@@ -114,7 +115,7 @@ impl AppView {
         let muted = cx.theme().muted_foreground;
         let open_devices = Button::new("support-open-overview")
             .compact()
-            .label("Open devices")
+            .label(crate::i18n::text("Open devices"))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.devices.open = None;
                 this.set_page(Page::Overview, cx);
@@ -128,7 +129,7 @@ impl AppView {
                     div()
                         .text_base()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child("Detected on this computer"),
+                        .child(crate::i18n::text("Detected on this computer")),
                 )
                 .child(open_devices),
         );
@@ -136,11 +137,11 @@ impl AppView {
             let hint = if self.devices.scanning {
                 "Scanning for mice, keyboards and receivers…".to_string()
             } else if let Some(error) = &self.devices.error {
-                format!("Device scan failed. {error}")
+                crate::ui_format!("Device scan failed. {error}", "Ошибка поиска устройств. {error}", error = crate::i18n::tr(&error.to_string()))
             } else {
                 "No matching devices detected. Connect a mouse, keyboard or receiver and scan in Devices.".to_string()
             };
-            detected = detected.child(div().text_sm().text_color(muted).child(hint));
+            detected = detected.child(div().text_sm().text_color(muted).child(ui_text(hint)));
         }
         for tile in &self.devices.tiles {
             let key = tile.key.clone();
@@ -183,7 +184,7 @@ impl AppView {
                         Button::new(SharedString::from(format!("support-device-{key}")))
                             .compact()
                             .ghost()
-                            .label("View device")
+                            .label(crate::i18n::text("View device"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.set_page(Page::Overview, cx);
                                 this.open_device(&key, cx);
@@ -192,8 +193,8 @@ impl AppView {
             );
         }
         let catalog = div().flex().flex_col().gap_3()
-            .child(self.motion.row(div().text_base().font_weight(FontWeight::SEMIBOLD).child("Bundled protocols")))
-            .child(self.motion.row(div().text_sm().text_color(muted).child("These families come from the installed drivers. Available controls depend on the model and firmware.")))
+            .child(self.motion.row(div().text_base().font_weight(FontWeight::SEMIBOLD).child(crate::i18n::text("Bundled protocols"))))
+            .child(self.motion.row(div().text_sm().text_color(muted).child(crate::i18n::text("These families come from the installed drivers. Available controls depend on the model and firmware."))))
             .child(self.motion.row(ProtocolCard { id: "support-mice", title: "Mouse protocol", protocol: &MICE }))
             .child(self.motion.row(ProtocolCard { id: "support-keyboards", title: "Keyboard protocol", protocol: &KEYBOARDS }));
         div()
@@ -213,6 +214,7 @@ impl AppView {
                         "Check detected devices and browse driver coverage.",
                         cx,
                     )))
+                    .child(self.motion.row(Button::new("support-catalog").compact().label(crate::i18n::text("Device catalog")).on_click(cx.listener(|this, _, _, cx| { this.support_catalog_open = true; cx.notify(); }))))
                     .child(self.motion.row(detected))
                     .child(catalog),
             )

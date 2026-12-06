@@ -1,5 +1,6 @@
 //! Game library and entry points into per-device profiles.
 
+use crate::app::widgets::ui_text;
 use super::*;
 
 const PAGE_INSET: f32 = 28.;
@@ -77,12 +78,12 @@ fn section_intro(title: &'static str, caption: impl Into<SharedString>, cx: &App
         .flex_wrap()
         .gap_2()
         .items_baseline()
-        .child(div().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).child(title))
-        .child(div().text_xs().text_color(cx.theme().muted_foreground).child(caption.into()))
+        .child(div().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).child(ui_text(title)))
+        .child(div().text_xs().text_color(cx.theme().muted_foreground).child(ui_text(caption)))
 }
 
 pub(super) fn games_with_profiles_label(count: usize) -> String {
-    if count == 1 { "1 game with a profile".into() } else { format!("{count} games with profiles") }
+    if count == 1 { "1 game with a profile".into() } else { crate::ui_format!("{count} games with profiles", "Игр с профилями: {count}") }
 }
 
 impl AppView {
@@ -110,11 +111,7 @@ impl AppView {
                 let message = if changed == 0 {
                     "Games rescanned — no changes found".to_string()
                 } else {
-                    format!(
-                        "Games rescanned — {} {} updated",
-                        changed,
-                        if changed == 1 { "game" } else { "games" }
-                    )
+                    if crate::i18n::russian() { format!("Поиск игр завершён. Обновлено игр: {changed}") } else { format!("Games rescanned — {changed} {} updated", if changed == 1 { "game" } else { "games" }) }
                 };
                 this.show_toast(message, false, cx);
             });
@@ -142,20 +139,20 @@ impl AppView {
             .gap_3()
             .child(
                 div().flex().flex_col().gap_1()
-                    .child(div().text_size(px(32.)).font_weight(FontWeight::SEMIBOLD).child("Games"))
-                    .child(div().text_sm().text_color(muted).child(format!("{profile_count} · {running} running"))),
+                    .child(div().text_size(px(32.)).font_weight(FontWeight::SEMIBOLD).child(crate::i18n::text("Games")))
+                    .child(div().text_sm().text_color(muted).child(crate::ui_format!("{profile_count} · {running} running", "{profile_count} · запущено: {running}"))),
             )
             .child(
                 h_flex().gap_2().flex_wrap().child(
                     Button::new("rescan-games").compact().icon(IconName::RefreshCw)
-                        .label(if self.games_scanning { "Scanning…" } else { "Rescan" })
+                        .label(ui_text(if self.games_scanning { "Scanning…" } else { "Rescan" }))
                         .loading(self.games_scanning).disabled(self.games_scanning)
-                        .tooltip("Look for newly installed games again")
+                        .tooltip(crate::i18n::text("Look for newly installed games again"))
                         .on_click(cx.listener(|this, _, _, cx| this.rescan_games(cx)))
                 ).child(Button::new("add-custom-game")
                     .primary()
                     .icon(IconName::Plus)
-                    .label("Add game or app")
+                    .label(crate::i18n::text("Add game or app"))
                     .on_click(cx.listener(|this, _, _, cx| this.open_app_picker(cx)))),
             );
         let mut local = div()
@@ -167,9 +164,7 @@ impl AppView {
                     .gap_3().p_4().rounded_xl().border_1().border_color(cx.theme().border)
                     .bg(cx.theme().sidebar)
                     .child(Icon::new(IconName::Gamepad2).size(px(23.)).text_color(muted))
-                    .child(div().text_sm().text_color(muted).child(
-                        "No games detected. Add a running app or choose its executable to create a profile.",
-                    ))),
+                    .child(div().text_sm().text_color(muted).child(crate::i18n::text("No games detected. Add a running app or choose its executable to create a profile.")))),
             );
         } else {
             local = local.child(
@@ -227,7 +222,7 @@ impl AppView {
                     .child(
                         h_flex().gap_1p5()
                             .when(game.running, |row| row.child(div().size(px(6.)).rounded_full().bg(cx.theme().success)))
-                            .child(div().text_xs().text_color(muted).child(status))
+                            .child(div().text_xs().text_color(muted).child(ui_text(status)))
                             .when(game.running && has_profile, |row| row.child(
                                 Icon::new(IconName::SlidersHorizontal).size(px(12.)).text_color(muted)
                             )),
@@ -249,7 +244,7 @@ impl AppView {
             .child(
                 div().min_w_0().flex_1().flex().flex_col().gap_0p5()
                     .child(div().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(game.name.clone()))
-                    .child(div().text_xs().text_color(muted).child(status)),
+                    .child(div().text_xs().text_color(muted).child(ui_text(status))),
             )
             .child(Icon::new(IconName::ChevronRight).size(px(15.)).text_color(muted))
             .into_any_element()

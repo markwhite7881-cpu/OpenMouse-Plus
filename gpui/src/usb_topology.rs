@@ -365,21 +365,21 @@ pub fn scan(supported: &SupportedDeviceMap) -> UsbTopology {
 /// routing, mouse placement grades, and power settings for support sharing.
 pub fn format_report(topo: &UsbTopology, advice: &TopologyAdvice) -> String {
     let mut lines = Vec::new();
-    lines.push("**OpenMouse USB Routing Report**".to_string());
+    lines.push(crate::i18n::tr("**OpenMouse USB Routing Report**"));
     if let Some(cpu) = &topo.cpu_name {
-        lines.push(format!("- **CPU**: {cpu}"));
+        lines.push(format!("- **{}**: {cpu}", crate::i18n::text("CPU")));
     }
     if let Some(suspend) = topo.usb_selective_suspend {
-        lines.push(format!(
+        lines.push(crate::i18n::tr(&format!(
             "- **USB Selective Suspend (AC)**: {}",
             if suspend { "Enabled (consider disabling for 4K/8KHz mice)" } else { "Disabled" }
-        ));
+        )));
     }
-    lines.push(format!("- **Controllers**: {}", topo.controllers.len()));
+    lines.push(crate::i18n::tr(&format!("- **Controllers**: {}", topo.controllers.len())));
 
     if !advice.mice.is_empty() {
         lines.push(String::new());
-        lines.push("**Detected Mice / Receivers:**".to_string());
+        lines.push(crate::i18n::tr("**Detected Mice / Receivers:**"));
         for m in &advice.mice {
             let speed = m.speed.map(UsbSpeed::short_label).unwrap_or("Unknown");
             let poll = m
@@ -392,46 +392,50 @@ pub fn format_report(topo: &UsbTopology, advice: &TopologyAdvice) -> String {
                 .unwrap_or_else(|| "n/a".to_string());
             lines.push(format!(
                 "- `[{}]` **{}** (`{:04X}:{:04X}`) | {} | {} | {} | {} | {}",
-                m.grade.label(),
+                crate::i18n::tr(m.grade.label()),
                 m.device_name,
                 m.vendor_id,
                 m.product_id,
-                m.routing.label(),
-                m.port_path,
-                speed,
-                poll,
-                power
+                crate::i18n::tr(m.routing.label()),
+                crate::i18n::tr(&m.port_path),
+                crate::i18n::tr(speed),
+                crate::i18n::tr(&poll),
+                crate::i18n::tr(&power)
             ));
             for issue in &m.issues {
-                lines.push(format!("  - Issue: {issue}"));
+                lines.push(format!("  - {}: {}", crate::i18n::text("Issue"), crate::i18n::tr(issue)));
             }
         }
     }
 
     if !advice.swap_plans.is_empty() {
         lines.push(String::new());
-        lines.push("**Recommended Swap Plan:**".to_string());
+        lines.push(crate::i18n::tr("**Recommended Swap Plan:**"));
         for plan in &advice.swap_plans {
-            lines.push(format!("- {}", plan.title));
+            lines.push(format!("- {}", crate::i18n::tr(&plan.title)));
             for (i, step) in plan.steps.iter().enumerate() {
-                lines.push(format!("  {}. {step}", i + 1));
+                lines.push(format!("  {}. {}", i + 1, crate::i18n::tr(step)));
             }
         }
     }
 
     lines.push(String::new());
-    lines.push("**USB Host Controllers:**".to_string());
+    lines.push(crate::i18n::tr("**USB Host Controllers:**"));
     for ctrl in &topo.controllers {
         lines.push(format!(
-            "- `[{}]` {} (`{:04X}:{:04X}`) | Load: {} | {} devices | {} open physical ports | {} mA",
-            ctrl.routing.label(),
+            "- `[{}]` {} (`{:04X}:{:04X}`) | {}: {} | {}: {} | {}: {} | {} {}",
+            crate::i18n::tr(ctrl.routing.label()),
             ctrl.name,
             ctrl.vendor_id.unwrap_or(0),
             ctrl.device_id.unwrap_or(0),
-            ctrl.stats.load_level.label(),
+            crate::i18n::text("Controller load"),
+            crate::i18n::tr(ctrl.stats.load_level.label()),
+            crate::i18n::text("Devices"),
             ctrl.stats.connected_device_count,
+            crate::i18n::text("Open physical ports"),
             ctrl.stats.open_user_ports,
             ctrl.stats.total_power_ma,
+            crate::i18n::text("mA"),
         ));
     }
 

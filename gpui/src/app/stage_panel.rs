@@ -3,6 +3,7 @@
 //! come in a left and right pair (side by side). The controls themselves come
 //! from `js/dpi-stages.ts` and `js/controls.ts`.
 
+use crate::app::widgets::ui_text;
 use super::controls::hex_color;
 use super::*;
 use crate::hid::{ControlSpec, Section};
@@ -50,20 +51,20 @@ impl AppView {
             .items_center()
             .justify_between()
             .gap_3()
-            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Sensitivity (DPI)"));
+            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::text("Sensitivity (DPI)")));
         if let Some(c) = find("perf.stageCount".into()) {
             let (now, most) = (c.current.as_u64().unwrap_or(count as u64), c.options.len() as u64);
             let step = |label: &'static str, to: u64, enabled: bool, cx: &mut Context<Self>| {
                 let id = c.id.clone();
                 Button::new(SharedString::from(format!("stages{label}")))
                     .compact()
-                    .label(label)
+                    .label(ui_text(label))
                     .disabled(!enabled)
                     .on_click(cx.listener(move |this, _, _, cx| this.set_control(id.clone(), serde_json::json!(to), cx)))
             };
             let fewer = step("−", now.saturating_sub(1), now > 1, cx);
             let more = step("+", now + 1, now < most, cx);
-            let words = if now == 1 { "1 stage".to_string() } else { format!("{now} stages") };
+            let words = if now == 1 { "1 stage".to_string() } else { crate::ui_format!("{now} stages", "Ступеней: {now}") };
             header = header.child(
                 h_flex()
                     .gap_2()
@@ -116,7 +117,7 @@ impl AppView {
                             .gap_1p5()
                             .items_center()
                             .children(dot.map(|colour| div().size(px(8.)).rounded_full().bg(colour)))
-                            .child(div().text_xs().text_color(muted).child(format!("Stage {}", i + 1))),
+                            .child(div().text_xs().text_color(muted).child(crate::ui_format!("Stage {}", "Ступень {}", i + 1))),
                     )
                     .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(value))
                     .child(
@@ -124,7 +125,7 @@ impl AppView {
                             .h(px(16.))
                             .text_xs()
                             .text_color(accent)
-                            .children((active == Some(i)).then_some("Active")),
+                            .children((active == Some(i)).then_some(crate::i18n::text("Active"))),
                     ),
             );
         }
@@ -177,7 +178,7 @@ impl AppView {
                 h_flex()
                     .gap_3()
                     .items_center()
-                    .child(div().w(px(48.)).text_sm().text_color(muted).child("Colour"))
+                    .child(div().w(px(48.)).text_sm().text_color(muted).child(crate::i18n::text("Colour")))
                     .child(swatches),
             );
         }
@@ -187,7 +188,7 @@ impl AppView {
                 h_flex().justify_end().child(
                     Button::new("use-stage")
                         .compact()
-                        .label(format!("Use stage {}", picked + 1))
+                        .label(crate::ui_format!("Use stage {}", "Использовать ступень {}", picked + 1))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.set_control(id.clone(), serde_json::json!(picked), cx)
                         })),
@@ -208,7 +209,7 @@ impl AppView {
             let next = (now + sign * step).clamp(least, most);
             Button::new(SharedString::from(format!("nudge{text}-{id}")))
                 .compact()
-                .label(text)
+                .label(ui_text(text))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.schedule_control(id.clone(), key.clone(), next, serde_json::json!(next), cx)
                 }))
@@ -218,7 +219,7 @@ impl AppView {
         h_flex()
             .gap_3()
             .items_center()
-            .child(div().w(px(48.)).text_sm().text_color(cx.theme().muted_foreground).child(label))
+            .child(div().w(px(48.)).text_sm().text_color(cx.theme().muted_foreground).child(ui_text(label)))
             .child(less)
             .child(self.wide_slider(c, cx))
             .child(more)
@@ -240,7 +241,7 @@ impl AppView {
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(cx.theme().foreground)
-                    .child(section.title.clone()),
+                    .child(ui_text(section.title.clone())),
             );
             for control in &section.controls {
                 card = card.child(self.render_narrow_control(control, cx));
@@ -257,7 +258,7 @@ impl AppView {
     fn render_narrow_control(&self, c: &ControlSpec, cx: &mut Context<Self>) -> AnyElement {
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
-        let label = div().flex_1().min_w_0().text_sm().text_color(fg).child(c.label.clone());
+        let label = div().flex_1().min_w_0().text_sm().text_color(fg).child(ui_text(c.label.clone()));
         let stacked = |head: Div, body: AnyElement| div().flex().flex_col().gap_2().child(head).child(body);
         match c.kind.as_str() {
             "number" | "stepped" => {
@@ -277,7 +278,7 @@ impl AppView {
                         _ => format!("{now:.places$}{unit}"),
                     }
                 };
-                let head = h_flex().gap_2().child(label).child(div().text_sm().text_color(muted).child(shown));
+                let head = h_flex().gap_2().child(label).child(div().text_sm().text_color(muted).child(ui_text(shown)));
                 stacked(head, self.wide_slider(c, cx).into_any_element()).into_any_element()
             }
             "choice" if c.options.len() <= 4 => {

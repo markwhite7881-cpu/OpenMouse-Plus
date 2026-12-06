@@ -1,6 +1,7 @@
 //! The USB Routing page: an animated CPU-vs-Chipset routing map, click-to-inspect
 //! node details, unified mouse health & swap plan, and a concise routing guide.
 
+use crate::app::widgets::ui_text;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
@@ -252,10 +253,10 @@ impl AppView {
         accent: Hsla,
         muted: Hsla,
     ) -> MapLayout {
-        let green = hsla(142.0 / 360.0, 0.72, 0.45, 1.0);
-        let amber = hsla(38.0 / 360.0, 0.92, 0.50, 1.0);
-        let red = hsla(0.0, 0.80, 0.56, 1.0);
-        let blue = hsla(212.0 / 360.0, 0.82, 0.58, 1.0);
+        let green = crate::theme::diagnostic_color(hsla(142.0 / 360.0, 0.72, 0.45, 1.0));
+        let amber = crate::theme::diagnostic_color(hsla(38.0 / 360.0, 0.92, 0.50, 1.0));
+        let red = crate::theme::diagnostic_color(hsla(0.0, 0.80, 0.56, 1.0));
+        let blue = crate::theme::diagnostic_color(hsla(212.0 / 360.0, 0.82, 0.58, 1.0));
 
         let mouse_grade_by_id: HashMap<(u16, u16), PlacementGrade> = advice
             .mice
@@ -315,7 +316,7 @@ impl AppView {
                             None => format!("P{}", port.port_number),
                         };
                         let subtitle = if is_best_open {
-                            format!("Open {} port · 0 hub hops", ctrl.routing.label())
+                            crate::ui_format!("Open {} port · 0 hub hops", "Свободный порт {} · без концентраторов", crate::i18n::text(ctrl.routing.label()))
                         } else if is_internal {
                             "Internal header".to_string()
                         } else if port.supported_usb3 == Some(true) {
@@ -350,11 +351,11 @@ impl AppView {
                             accent_color: if is_best_open || is_updated { green } else { muted },
                             y_top: cursor_y,
                             openmouse_key: None,
-                            inspector_detail: format!(
-                                "Port {} on {} ({}) · open root-hub port",
+                            inspector_detail: crate::ui_format!(
+                                "Port {} on {} ({}) · open root-hub port", "Порт {} на {} ({}) · свободный порт корневого концентратора",
                                 port.port_number,
                                 ctrl.name,
-                                ctrl.routing.label()
+                                crate::i18n::text(ctrl.routing.label())
                             ),
                             inspector_explain: if is_best_open {
                                 "Open direct motherboard port with zero hub hops. Great slot to plug your mouse or wireless receiver into.".to_string()
@@ -390,7 +391,7 @@ impl AppView {
                             PlacementGrade::Suboptimal => amber,
                             PlacementGrade::Warning => red,
                         };
-                        (c, Some((format!("Mouse · {}", grade.label()), c)))
+                        (c, Some((crate::ui_format!("Mouse · {}", "Мышь · {}", crate::i18n::text(grade.label())), c)))
                     } else if dev.is_hub {
                         (amber, Some(("Hub".to_string(), amber)))
                     } else if dev.has_isochronous {
@@ -417,20 +418,20 @@ impl AppView {
                         );
                     }
                     if let Some(hz) = dev.polling_rate_hz {
-                        sub_parts.push(format!("{hz} Hz"));
+                        sub_parts.push(crate::ui_format!("{hz} Hz", "{hz} Гц"));
                     }
                     if let Some(ma) = dev.max_power_ma {
-                        sub_parts.push(format!("{ma} mA"));
+                        sub_parts.push(crate::ui_format!("{ma} mA", "{ma} мА"));
                     }
 
                     let loc_suffix = panel_loc.map(|l| format!(" · {l}")).unwrap_or_default();
-                    let inspector_detail = format!(
-                        "{} ({:04X}:{:04X}) · Root Port {}{loc_suffix} · {} · {}",
+                    let inspector_detail = crate::ui_format!(
+                        "{} ({:04X}:{:04X}) · Root Port {}{loc_suffix} · {} · {}", "{} ({:04X}:{:04X}) · корневой порт {}{loc_suffix} · {} · {}",
                         dev.name,
                         dev.vendor_id,
                         dev.product_id,
                         port.port_number,
-                        ctrl.routing.label(),
+                        crate::i18n::text(ctrl.routing.label()),
                         port.speed.map(UsbSpeed::short_label).unwrap_or("Unknown speed"),
                     );
                     let inspector_explain = if dev.has_isochronous {
@@ -494,10 +495,10 @@ impl AppView {
                             };
                             let mut c_sub = Vec::new();
                             if let Some(hz) = cdev.polling_rate_hz {
-                                c_sub.push(format!("{hz} Hz"));
+                                c_sub.push(crate::ui_format!("{hz} Hz", "{hz} Гц"));
                             }
                             if let Some(ma) = cdev.max_power_ma {
-                                c_sub.push(format!("{ma} mA"));
+                                c_sub.push(crate::ui_format!("{ma} mA", "{ma} мА"));
                             }
                             c_sub.push("External hub (+1 hop)".to_string());
 
@@ -521,14 +522,14 @@ impl AppView {
                                 accent_color: c_color,
                                 y_top: cursor_y,
                                 openmouse_key: c_om_key,
-                                inspector_detail: format!(
-                                    "{} ({:04X}:{:04X}) · Root Port {} -> Hub Port {} · {}",
+                                inspector_detail: crate::ui_format!(
+                                    "{} ({:04X}:{:04X}) · Root Port {} -> Hub Port {} · {}", "{} ({:04X}:{:04X}) · корневой порт {} → порт концентратора {} · {}",
                                     cdev.name,
                                     cdev.vendor_id,
                                     cdev.product_id,
                                     port.port_number,
                                     child_port.port_number,
-                                    ctrl.routing.label(),
+                                    crate::i18n::text(ctrl.routing.label()),
                                 ),
                                 inspector_explain: if cdev.is_primary_mouse {
                                     "Hub Hop Warning: This mouse/receiver is plugged into an external USB hub instead of directly into the motherboard. Plug it directly into a rear motherboard port for lowest latency and cleanest polling.".to_string()
@@ -557,7 +558,7 @@ impl AppView {
             } else if ctrl.routing == RoutingSource::Chipset {
                 "Chipset (PCH) xHCI".to_string()
             } else {
-                ctrl.routing.label().to_string()
+                crate::i18n::text(ctrl.routing.label()).to_string()
             };
 
             controllers.push(MapControllerNode {
@@ -566,8 +567,8 @@ impl AppView {
                 routing: ctrl.routing,
                 load: ctrl.stats.load_level,
                 vid_did,
-                stats_line: format!(
-                    "{} devices · {} open · {} mA",
+                stats_line: crate::ui_format!(
+                    "{} devices · {} open · {} mA", "Устройств: {} · свободно: {} · ток: {} мА",
                     ctrl.stats.connected_device_count,
                     ctrl.stats.open_user_ports,
                     ctrl.stats.total_power_ma
@@ -690,7 +691,7 @@ impl AppView {
                         Button::new("usb-copy-report")
                             .compact()
                             .icon(IconName::Copy)
-                            .label("Copy report")
+                            .label(crate::i18n::text("Copy report"))
                             .disabled(self.usb_map.topology.is_none() || self.usb_map.advice.is_none())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if let (Some(topo), Some(advice)) =
@@ -710,7 +711,7 @@ impl AppView {
                         Button::new("usb-rescan")
                             .compact()
                             .primary()
-                            .label(if self.usb_map.scanning { "Scanning…" } else { "Rescan" })
+                            .label(ui_text(if self.usb_map.scanning { "Scanning…" } else { "Rescan" }))
                             .disabled(self.usb_map.scanning)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.scan_usb_topology(cx);
@@ -738,11 +739,11 @@ impl AppView {
                     .items_center()
                     .child(Icon::new(IconName::Cpu).size(px(24.)).text_color(muted))
                     .child(
-                        div().text_sm().text_color(muted).child(if self.usb_map.scanning {
+                        div().text_sm().text_color(muted).child(ui_text(if self.usb_map.scanning {
                             "Mapping USB controllers and PCIe routing…"
                         } else {
                             "Click Rescan to map your USB ports."
-                        }),
+                        })),
                     )),
             )
         };
@@ -767,9 +768,9 @@ impl AppView {
         let accent = cx.theme().primary;
         let border = cx.theme().border;
         let card_bg = cx.theme().group_box;
-        let green = hsla(142.0 / 360.0, 0.72, 0.45, 1.0);
-        let blue = hsla(212.0 / 360.0, 0.82, 0.58, 1.0);
-        let red = hsla(0.0, 0.80, 0.56, 1.0);
+        let green = crate::theme::diagnostic_color(hsla(142.0 / 360.0, 0.72, 0.45, 1.0));
+        let blue = crate::theme::diagnostic_color(hsla(212.0 / 360.0, 0.82, 0.58, 1.0));
+        let red = crate::theme::diagnostic_color(hsla(0.0, 0.80, 0.56, 1.0));
 
         let layout = self.build_map_layout(topo, advice, accent, muted);
         let map_h = layout.total_height;
@@ -1020,7 +1021,7 @@ impl AppView {
                     .whitespace_nowrap()
                     .child(cpu_label),
             )
-            .child(div().text_xs().text_color(muted).child("PCIe Root"));
+            .child(div().text_xs().text_color(muted).child(crate::i18n::text("PCIe Root")));
 
         let mut ctrl_nodes = Vec::new();
         for (i, cnode) in layout.controllers.iter().enumerate() {
@@ -1068,7 +1069,7 @@ impl AppView {
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(c_color)
-                                    .child(cnode.routing.label()),
+                                    .child(ui_text(cnode.routing.label())),
                             )
                             .child(
                                 div()
@@ -1093,7 +1094,7 @@ impl AppView {
                             .text_color(muted)
                             .overflow_hidden()
                             .whitespace_nowrap()
-                            .child(format!("{} · {}", cnode.stats_line, cnode.load.label())),
+                            .child(format!("{} · {}", cnode.stats_line, crate::i18n::text(cnode.load.label()))),
                     ),
             );
         }
@@ -1180,7 +1181,7 @@ impl AppView {
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(fg)
-                                    .child(dnode.port_label.clone()),
+                                    .child(ui_text(dnode.port_label.clone())),
                             )
                             .child(
                                 div()
@@ -1199,7 +1200,7 @@ impl AppView {
                                             .text_color(if dnode.is_empty { muted } else { fg })
                                             .overflow_hidden()
                                             .whitespace_nowrap()
-                                            .child(dnode.title.clone()),
+                                            .child(if dnode.is_empty { crate::i18n::tr(&dnode.title) } else { dnode.title.clone() }),
                                     )
                                     .child(
                                         div()
@@ -1207,7 +1208,7 @@ impl AppView {
                                             .text_color(muted)
                                             .overflow_hidden()
                                             .whitespace_nowrap()
-                                            .child(dnode.subtitle.clone()),
+                                            .child(ui_text(dnode.subtitle.clone())),
                                     ),
                             ),
                     )
@@ -1254,8 +1255,8 @@ impl AppView {
             Option<String>,
         ) = match &self.usb_map.selected {
             Some(SelectedNode::Cpu) => (
-                Some(format!(
-                    "{} · PCIe Root Complex",
+                Some(crate::ui_format!(
+                    "{} · PCIe Root Complex", "{} · корневой комплекс PCIe",
                     topo.cpu_name.as_deref().unwrap_or("System CPU")
                 )),
                 Some(
@@ -1279,7 +1280,7 @@ impl AppView {
                                 _ => n.name.clone(),
                             })
                             .collect();
-                        format!("PCIe: Root Complex -> {}", hops.join(" -> "))
+                        crate::ui_format!("PCIe: Root Complex -> {}", "PCIe: корневой комплекс → {}", hops.join(" -> "))
                     };
                     let role = if c.routing.is_cpu_side() {
                         "Built into your CPU with zero chipset hops. Best controller for 4K/8KHz mice."
@@ -1287,15 +1288,15 @@ impl AppView {
                         "Lives on the motherboard chipset. Best controller for keyboards, audio, webcams, and hubs."
                     };
                     (
-                        Some(format!(
-                            "{} [{}] · {} devices, {} open physical ports, {} mA",
+                        Some(crate::ui_format!(
+                            "{} [{}] · {} devices, {} open physical ports, {} mA", "{} [{}] · устройств: {}, свободных физических портов: {}, ток: {} мА",
                             c.name,
-                            c.routing.label(),
+                            crate::i18n::text(c.routing.label()),
                             c.stats.connected_device_count,
                             c.stats.open_user_ports,
                             c.stats.total_power_ma,
                         )),
-                        Some(format!("{role} ({pcie_path})")),
+                        Some(format!("{} ({pcie_path})", crate::i18n::text(role))),
                         None,
                     )
                 })
@@ -1325,7 +1326,7 @@ impl AppView {
                     .text_base()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(fg)
-                    .child("Live port map"),
+                    .child(crate::i18n::text("Live port map")),
             )
             .child(
                 h_flex()
@@ -1378,10 +1379,10 @@ impl AppView {
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(fg)
-                                    .child(info),
+                                    .child(ui_text(info)),
                             )
                             .children(inspector_explain.map(|exp| {
-                                div().text_xs().text_color(muted).child(exp)
+                                div().text_xs().text_color(muted).child(ui_text(exp))
                             })),
                     )
                     .child(
@@ -1392,7 +1393,7 @@ impl AppView {
                             .children(inspector_open_key.map(|key| {
                                 Button::new("usb-open-device")
                                     .compact()
-                                    .label("Open device")
+                                    .label(crate::i18n::text("Open device"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.set_page(Page::Overview, cx);
                                         this.open_device(&key, cx);
@@ -1402,7 +1403,7 @@ impl AppView {
                             .child(
                                 Button::new("usb-clear-selection")
                                     .compact()
-                                    .label("Clear")
+                                    .label(crate::i18n::text("Clear"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.usb_map.selected = None;
                                         cx.notify();
@@ -1415,7 +1416,7 @@ impl AppView {
                 div()
                     .text_xs()
                     .text_color(muted)
-                    .child("Select a node to inspect it. Pulses show polling rate. The map updates as you connect or move a device."),
+                    .child(crate::i18n::text("Select a node to inspect it. Pulses show polling rate. The map updates as you connect or move a device.")),
             );
         }
 
@@ -1433,15 +1434,15 @@ impl AppView {
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
         let border = cx.theme().border;
-        let green = hsla(142.0 / 360.0, 0.72, 0.45, 1.0);
-        let amber = hsla(38.0 / 360.0, 0.92, 0.50, 1.0);
+        let green = crate::theme::diagnostic_color(hsla(142.0 / 360.0, 0.72, 0.45, 1.0));
+        let amber = crate::theme::diagnostic_color(hsla(38.0 / 360.0, 0.92, 0.50, 1.0));
 
         let mut card = panel(cx).child(
             div()
                 .text_base()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(fg)
-                .child("Mouse health & recommendations"),
+                .child(crate::i18n::text("Mouse health & recommendations")),
         );
 
         if advice.mice.is_empty() {
@@ -1449,7 +1450,7 @@ impl AppView {
                 div()
                     .text_xs()
                     .text_color(muted)
-                    .child("No USB mice or wireless mouse receivers detected."),
+                    .child(crate::i18n::text("No USB mice or wireless mouse receivers detected.")),
             );
         } else {
             for m in &advice.mice {
@@ -1478,7 +1479,7 @@ impl AppView {
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(fg)
-                                    .child(plan.title.clone()),
+                                    .child(ui_text(plan.title.clone())),
                             ),
                     );
                 for (idx, step) in plan.steps.iter().enumerate() {
@@ -1486,10 +1487,10 @@ impl AppView {
                         div()
                             .text_xs()
                             .text_color(fg)
-                            .child(format!("{}. {step}", idx + 1)),
+                            .child(format!("{}. {}", idx + 1, crate::i18n::tr(step))),
                     );
                 }
-                block = block.child(div().text_xs().text_color(muted).child(plan.why.clone()));
+                block = block.child(div().text_xs().text_color(muted).child(ui_text(plan.why.clone())));
                 card = card.child(block);
             }
         }
@@ -1514,14 +1515,14 @@ impl AppView {
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(fg)
-                                    .child("Windows USB Selective Suspend is enabled"),
+                                    .child(crate::i18n::text("Windows USB Selective Suspend is enabled")),
                             ),
                     )
                     .child(
                         div()
                             .text_xs()
                             .text_color(muted)
-                            .child("Idle USB ports can sleep and cause brief wake-up stutters on wireless receivers. Disable it in Edit Power Plan > Advanced > USB settings > USB selective suspend."),
+                            .child(crate::i18n::text("Idle USB ports can sleep and cause brief wake-up stutters on wireless receivers. Disable it in Edit Power Plan > Advanced > USB settings > USB selective suspend.")),
                     ),
             );
         }
@@ -1536,19 +1537,19 @@ impl AppView {
         let accent = cx.theme().primary;
 
         let grade_color = match m.grade {
-            PlacementGrade::Optimal => hsla(142.0 / 360.0, 0.72, 0.45, 1.0),
+            PlacementGrade::Optimal => crate::theme::diagnostic_color(hsla(142.0 / 360.0, 0.72, 0.45, 1.0)),
             PlacementGrade::Good => accent,
-            PlacementGrade::Suboptimal => hsla(38.0 / 360.0, 0.92, 0.50, 1.0),
-            PlacementGrade::Warning => hsla(0.0, 0.80, 0.56, 1.0),
+            PlacementGrade::Suboptimal => crate::theme::diagnostic_color(hsla(38.0 / 360.0, 0.92, 0.50, 1.0)),
+            PlacementGrade::Warning => crate::theme::diagnostic_color(hsla(0.0, 0.80, 0.56, 1.0)),
         };
 
         let poll_str = match (m.polling_rate_hz, m.polling_interval_us) {
-            (Some(hz), Some(us)) => format!("{hz} Hz ({us} µs)"),
+            (Some(hz), Some(us)) => crate::ui_format!("{hz} Hz ({us} µs)", "{hz} Гц ({us} мкс)"),
             _ => "n/a".to_string(),
         };
         let power_str = m
             .max_power_ma
-            .map(|ma| format!("{ma} mA"))
+            .map(|ma| crate::ui_format!("{ma} mA", "{ma} мА"))
             .unwrap_or_else(|| "n/a".to_string());
 
         div()
@@ -1587,7 +1588,7 @@ impl AppView {
                     .text_color(muted)
                     .child(format!(
                         "{} · {} · {} · {}",
-                        m.routing.label(),
+                        crate::i18n::text(m.routing.label()),
                         m.port_path,
                         poll_str,
                         power_str
@@ -1597,7 +1598,7 @@ impl AppView {
                 div()
                     .text_xs()
                     .text_color(fg)
-                    .child(m.recommendation.clone()),
+                    .child(ui_text(m.recommendation.clone())),
             )
     }
 
@@ -1610,9 +1611,9 @@ impl AppView {
         let muted = cx.theme().muted_foreground;
         let border = cx.theme().border;
         let accent = cx.theme().primary;
-        let green = hsla(142.0 / 360.0, 0.72, 0.45, 1.0);
-        let amber = hsla(38.0 / 360.0, 0.92, 0.50, 1.0);
-        let red = hsla(0.0, 0.80, 0.56, 1.0);
+        let green = crate::theme::diagnostic_color(hsla(142.0 / 360.0, 0.72, 0.45, 1.0));
+        let amber = crate::theme::diagnostic_color(hsla(38.0 / 360.0, 0.92, 0.50, 1.0));
+        let red = crate::theme::diagnostic_color(hsla(0.0, 0.80, 0.56, 1.0));
 
         let mut grid = div().flex().flex_row().flex_wrap().gap_3();
         for item in items {
@@ -1644,11 +1645,11 @@ impl AppView {
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(fg)
-                                    .child(item.heading.clone()),
+                                    .child(ui_text(item.heading.clone())),
                             )
                             .child(accent_badge(item.badge.clone(), badge_col, fg)),
                     )
-                    .child(div().text_xs().text_color(muted).child(item.summary.clone())),
+                    .child(div().text_xs().text_color(muted).child(ui_text(item.summary.clone()))),
             );
         }
 
@@ -1658,7 +1659,7 @@ impl AppView {
                     .text_base()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(fg)
-                    .child("Port guide"),
+                    .child(crate::i18n::text("Port guide")),
             )
             .child(grid)
     }

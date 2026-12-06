@@ -9,6 +9,7 @@ use openmouse_gpui::single_instance::Launch;
 fn main() {
     // First, so that a crash anywhere below leaves a report.
     openmouse_gpui::logging::init();
+    openmouse_gpui::i18n::set_language(&openmouse_gpui::settings::Settings::load().language);
     // Headless mode for the installer: list the plugged-in supported devices
     // and exit before any window or background work starts.
     if let Some(path) = openmouse_gpui::supported_devices::requested_path() {
@@ -266,7 +267,7 @@ fn open_main_window(
         .as_deref()
         .and_then(openmouse_gpui::marketplace::load_installed_theme);
     let _ = cx.update_window(handle, |_, window, cx| {
-        window.set_window_title("OpenMouse Desktop · Turnscale");
+        window.set_window_title("OpenMouse Studio");
         window.set_background_appearance(openmouse_gpui::native_window::backdrop(
             stored.panel_blur,
             stored.window_opacity,

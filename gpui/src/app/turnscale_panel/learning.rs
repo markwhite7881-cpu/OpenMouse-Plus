@@ -1,3 +1,4 @@
+use crate::app::widgets::ui_text;
 use super::*;
 use crate::profiles::GameProfile;
 use crate::turnscale_auto::Progress;
@@ -202,18 +203,18 @@ impl AppView {
             .or_else(|| self.settings.known_devices.get(device).map(|known| known.name.as_str()))
             .unwrap_or(device);
         card.child(h_flex().w_full().gap_2().flex_wrap()
-            .child(div().text_sm().child(format!(
-                "Background matching is on for {mouse}. Reference: {}.", self.game_name(game)
+            .child(div().text_sm().child(crate::ui_format!(
+                "Background matching is on for {mouse}. Reference: {}.", "Фоновый подбор включён для {mouse}. Эталон: {}.", self.game_name(game)
             )))
             .child(Button::new("turnscale-disable-background")
                 .compact()
-                .label("Turn off")
+                .label(crate::i18n::text("Turn off"))
                 .on_click(cx.listener(|this, _, _, cx| this.turn_off_background_matching(cx)))))
     }
 
     fn turn_off_background_matching(&mut self, cx: &mut Context<Self>) {
         if let Err(error) = self.persist_reference(self.settings.turnscale_reference_cm, None, cx) {
-            self.match_notice(format!("Could not turn off background matching: {error}"), true, cx);
+            self.match_notice(crate::ui_format!("Could not turn off background matching: {error}", "Не удалось отключить фоновый подбор: {error}", error = crate::i18n::tr(&error.to_string())), true, cx);
             return;
         }
         if let Some(page) = self.turnscale_page.as_mut().filter(|page| {
@@ -237,7 +238,7 @@ impl AppView {
             return card;
         };
         let muted = cx.theme().muted_foreground;
-        let note = |message: String| div().text_xs().text_color(muted).child(message);
+        let note = |message: String| div().text_xs().text_color(muted).child(ui_text(message));
         let name = self.game_name(&target.0);
         let steam_game = crate::turnscale_steam::supports(&target.0);
         if let Some(job) = &page.job {
@@ -252,18 +253,18 @@ impl AppView {
                     .child(learning_grains(cx.theme().primary)));
             if let Some(progress) = job.progress {
                 activity = activity
-                    .child(div().text_sm().child(format!("Play {name}. {}", progress.guidance())))
+                    .child(div().text_sm().child(crate::ui_format!("Play {name}. {}", "Запустите {name}. {}", progress.guidance())))
                     .child(note(progress.summary()));
             } else {
-                activity = activity.child(note(format!(
-                    "Checking mouse and game settings for {name}…"
+                activity = activity.child(note(crate::ui_format!(
+                    "Checking mouse and game settings for {name}…", "Проверяем настройки мыши и игры {name}…"
                 )));
             }
             return card.child(activity).child(
                 h_flex().child(
                     Button::new("turnscale-stop")
                         .compact()
-                        .label("Cancel learning")
+                        .label(crate::i18n::text("Cancel learning"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Some(page) = &mut this.turnscale_page {
                                 page.stop("Learning cancelled.");
@@ -285,7 +286,7 @@ impl AppView {
             .filter(|v| v.is_finite() && *v > 0.);
         let mut metrics = h_flex().w_full().flex_wrap().gap_2();
         if let Some((source, requested)) = selected {
-            let label = source.map(|i| format!("{} reference", SOURCES[i].1)).unwrap_or("Reference distance".into());
+            let label = source.map(|i| crate::ui_format!("{} reference", "Эталон: {}", SOURCES[i].1)).unwrap_or("Reference distance".into());
             metrics = metrics.child(match_metric(label, format!("{requested:.2}"), "cm/360°", cx));
         } else if page.sources.is_none() {
             card = card.child(note("Reading saved reference games…".into()));
@@ -303,15 +304,15 @@ impl AppView {
                     h_flex().items_baseline().gap_2().flex_wrap()
                         .child(match_label("Previous match", cx))
                         .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(
-                            format!("{:.0} DPI · {:.2} cm/360°", result.dpi, result.achieved),
+                            crate::ui_format!("{:.0} DPI · {:.2} cm/360°", "{:.0} DPI · {:.2} см/360°", result.dpi, result.achieved),
                         )),
                 );
             }
         }
         if steam_game {
-            card = card.child(note(format!("OpenMouse reads {name}’s saved Steam sensitivity when available. For an in-game measurement, make short left and right turns.")));
+            card = card.child(note(crate::ui_format!("OpenMouse reads {name}’s saved Steam sensitivity when available. For an in-game measurement, make short left and right turns.", "OpenMouse считывает чувствительность {name} из Steam, если она сохранена. Для измерения в игре выполните несколько коротких поворотов влево и вправо.")));
         } else {
-            card = card.child(note(format!("To measure {name}, play at hip fire and make short left and right turns at different speeds.")));
+            card = card.child(note(crate::ui_format!("To measure {name}, play at hip fire and make short left and right turns at different speeds.", "Для измерения в {name} не используйте прицел. Выполните несколько коротких поворотов вправо и влево с разной скоростью.")));
         }
         let enabled = readout.values_verified;
         if !enabled {
@@ -323,7 +324,7 @@ impl AppView {
                 Button::new("turnscale-apply-learned")
                     .when(selected.is_some(), |button| button.primary())
                     .compact()
-                    .label("Apply reference")
+                    .label(crate::i18n::text("Apply reference"))
                     .disabled(!enabled || selected.is_none())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if steam_game {
@@ -336,11 +337,11 @@ impl AppView {
         }
         let learn = Button::new("turnscale-learn")
             .compact()
-            .label(if gain.is_some() {
+            .label(ui_text(if gain.is_some() {
                 "Measure again"
             } else {
                 "Auto-match DPI"
-            })
+            }))
             .disabled(!enabled || selected.is_none())
             .on_click(cx.listener(|this, _, _, cx| this.start_learning(false, false, cx)));
         if gain.is_none() {
@@ -352,7 +353,7 @@ impl AppView {
             Button::new("turnscale-learn-reference")
                 .when(selected.is_none(), |button| button.primary())
                 .compact()
-                .label("Use this game as reference")
+                .label(crate::i18n::text("Use this game as reference"))
                 .disabled(!enabled)
                 .on_click(cx.listener(|this, _, _, cx| this.start_learning(true, false, cx))),
         );
@@ -363,7 +364,7 @@ impl AppView {
                 .child(
                     Button::new("turnscale-camera-match")
                         .compact()
-                        .label("Measure DPI match in game")
+                        .label(crate::i18n::text("Measure DPI match in game"))
                         .disabled(!enabled || selected.is_none())
                         .on_click(
                             cx.listener(|this, _, _, cx| this.start_learning(false, true, cx)),
@@ -372,7 +373,7 @@ impl AppView {
                 .child(
                     Button::new("turnscale-camera-reference")
                         .compact()
-                        .label("Measure reference in game")
+                        .label(crate::i18n::text("Measure reference in game"))
                         .disabled(!enabled)
                         .on_click(
                             cx.listener(|this, _, _, cx| this.start_learning(true, true, cx)),
@@ -382,7 +383,7 @@ impl AppView {
                 actions = actions.child(
                     Button::new("turnscale-reuse-match")
                         .compact()
-                        .label("Use previous match")
+                        .label(crate::i18n::text("Use previous match"))
                         .disabled(!enabled || selected.is_none())
                         .on_click(cx.listener(|this, _, _, cx| this.use_learned_gain(cx))),
                 );
@@ -399,11 +400,11 @@ impl AppView {
                     Button::new("turnscale-reference")
                         .ghost()
                         .compact()
-                        .label(if editing && !advanced {
+                        .label(ui_text(if editing && !advanced {
                             "Close reference"
                         } else {
                             "Choose reference"
-                        })
+                        }))
                         .disabled(page.sources.is_none())
                         .on_click(cx.listener(move |this, _, window, cx| {
                             if editing && !advanced {
@@ -418,13 +419,13 @@ impl AppView {
                     Button::new("turnscale-advanced")
                         .ghost()
                         .compact()
-                        .label(if advanced {
+                        .label(ui_text(if advanced {
                             "Close calculator"
                         } else if yaw(&target.0).is_some() {
                             "Calculate DPI"
                         } else {
                             "Advanced calculator"
-                        })
+                        }))
                         .disabled(page.sources.is_none())
                         .on_click(cx.listener(move |this, _, window, cx| {
                             if advanced {
@@ -658,8 +659,8 @@ impl AppView {
             return;
         };
         let state = match (error, active_dpi) {
-            (Some(problem), _) => format!("The live switch failed. The profile is saved for the next launch. {problem}"),
-            (None, Some(dpi)) => format!("Active in game at {dpi:.0} DPI. Your previous mouse settings will return when it closes."),
+            (Some(problem), _) => crate::ui_format!("The live switch failed. The profile is saved for the next launch. {problem}", "Не удалось переключиться сразу. Профиль сохранён для следующего запуска. {problem}", problem = crate::i18n::tr(&problem.to_string())),
+            (None, Some(dpi)) => crate::ui_format!("Active in game at {dpi:.0} DPI. Your previous mouse settings will return when it closes.", "В игре действует {dpi:.0} DPI. При выходе прежние настройки мыши восстановятся."),
             (None, None) => "The profile will apply on the next launch.".to_owned(),
         };
         crate::logging::log(&format!("[turnscale] {game} profile: {state}"));
@@ -769,7 +770,7 @@ impl AppView {
                 });
                 let outcome = match &result {
                     Ok((_, Some(sensitivity))) => {
-                        format!("Read saved Steam sensitivity {sensitivity}.")
+                        crate::ui_format!("Read saved Steam sensitivity {sensitivity}.", "Считана сохранённая в Steam чувствительность {sensitivity}.")
                     }
                     Ok((_, None)) => "Camera measurement complete.".into(),
                     Err(reason) => reason.clone(),
@@ -783,7 +784,7 @@ impl AppView {
                 let _ = tx.unbounded_send(Update::Finished(result));
             });
         if let Err(error) = thread {
-            self.match_notice(format!("Could not start learning: {error}"), true, cx);
+            self.match_notice(crate::ui_format!("Could not start learning: {error}", "Не удалось начать измерение: {error}", error = crate::i18n::tr(&error.to_string())), true, cx);
             return;
         }
         let page = self.turnscale_page.as_mut().unwrap();
@@ -882,12 +883,12 @@ impl AppView {
                         self.turnscale = None;
                         let game = self.game_name(&target.0);
                         let source = saved_sensitivity
-                            .map(|s| format!(" Used saved Steam sensitivity {s}."))
+                            .map(|s| crate::ui_format!(" Used saved Steam sensitivity {s}.", " Использована сохранённая в Steam чувствительность {s}."))
                             .unwrap_or_default();
-                        self.match_notice(format!("Reference saved from {game} at {dpi:.0} DPI · {cm:.2} cm/360°.{source} Background matching is on for this mouse."), false, cx);
+                        self.match_notice(crate::ui_format!("Reference saved from {game} at {dpi:.0} DPI · {cm:.2} cm/360°.{source} Background matching is on for this mouse.", "Сохранён эталон {game}: {dpi:.0} DPI · {cm:.2} см/360°.{source} Для этой мыши включён фоновый подбор."), false, cx);
                     }
                     Err(error) => self.match_notice(
-                        format!("Could not save the reference: {error}"),
+                        crate::ui_format!("Could not save the reference: {error}", "Не удалось сохранить эталон: {error}", error = crate::i18n::tr(&error.to_string())),
                         true,
                         cx,
                     ),

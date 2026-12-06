@@ -1,5 +1,6 @@
 //! The device library and its live hardware summary.
 
+use crate::app::widgets::ui_text;
 use super::*;
 
 fn tile_name(tile: &Tile) -> &str {
@@ -26,7 +27,7 @@ fn tile_action(tile: &Tile) -> &'static str {
 
 fn connection_error(error: &str) -> String {
     if super::device_io::is_sleep_timeout_error(error) {
-        format!("{error} · Wake the device and retry.")
+        crate::ui_format!("{error} · Wake the device and retry.", "{error} · Разбудите устройство и повторите попытку.", error = crate::i18n::tr(&error.to_string()))
     } else {
         error.to_string()
     }
@@ -45,7 +46,7 @@ fn tile_status(tile: &Tile, cx: &App) -> Div {
         .font_weight(FontWeight::MEDIUM)
         .text_color(cx.theme().foreground)
         .child(div().size(px(6.)).rounded_full().bg(dot))
-        .child(label)
+        .child(ui_text(label))
 }
 
 impl AppView {
@@ -58,7 +59,7 @@ impl AppView {
         let scan = Button::new("overview-scan")
             .compact()
             .icon(IconName::RotateCcw)
-            .label(if devices.scanning { "Scanning…" } else { "Scan devices" })
+            .label(ui_text(if devices.scanning { "Scanning…" } else { "Scan devices" }))
             .disabled(devices.scanning)
             .on_click(cx.listener(|this, _, _, cx| this.scan_devices(cx)));
         let header = h_flex()
@@ -70,11 +71,11 @@ impl AppView {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Devices"))
+                    .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::text("Devices")))
                     .when(!devices.tiles.is_empty(), |title| title.child(
                         div().text_sm().text_color(muted).child(match devices.tiles.len() {
-                            1 => "1 device detected".to_string(),
-                            n => format!("{n} devices detected"),
+                            1 => crate::i18n::text("1 device detected").to_string(),
+                            n => crate::ui_format!("{n} devices detected", "Обнаружено устройств: {n}"),
                         }),
                     )),
             )
@@ -86,7 +87,7 @@ impl AppView {
         }
         if let Some(error) = &devices.error {
             page = page.child(self.motion.row(
-                panel(cx).child(div().text_sm().text_color(cx.theme().danger).child(format!("Could not scan for devices: {error}")))),
+                panel(cx).child(div().text_sm().text_color(cx.theme().danger).child(crate::ui_format!("Could not scan for devices: {error}", "Не удалось найти устройства: {error}", error = crate::i18n::tr(&error.to_string()))))),
             );
         }
 
@@ -110,7 +111,7 @@ impl AppView {
                 }
                 page = page.child(self.motion.row(
                     div().flex().flex_col().gap_2()
-                        .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Other devices"))
+                        .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::text("Other devices")))
                         .child(list)),
                 );
             }
@@ -125,10 +126,8 @@ impl AppView {
                 .p(px(28.))
                 .child(
                     div().flex().flex_col().flex_1().min_w_0().gap_2()
-                        .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(title))
-                        .child(div().text_sm().max_w(px(330.)).text_color(muted).child(
-                            "Plug in a supported mouse, keyboard or wireless receiver. It will appear here automatically.",
-                        )),
+                        .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(ui_text(title)))
+                        .child(div().text_sm().max_w(px(330.)).text_color(muted).child(crate::i18n::text("Plug in a supported mouse, keyboard or wireless receiver. It will appear here automatically."))),
                 )
                 .child(self.library_art(None, side, cx));
             page = page.child(self.motion.row(empty));
@@ -139,15 +138,15 @@ impl AppView {
             (0, None) => "Choose a game to match its sensitivity.".to_owned(),
             (n, distance) => {
                 let count = games_page::games_with_profiles_label(n);
-                distance.map_or(count.clone(), |cm| format!("{count} · Reference {cm:.2} cm/360°"))
+                distance.map_or(count.clone(), |cm| crate::ui_format!("{count} · Reference {cm:.2} cm/360°", "{count} · Эталон {cm:.2} см/360°"))
             }
         };
         let mut profiles = panel(cx).p_0().gap_0().overflow_hidden().child(
             h_flex().p_4().justify_between().gap_3()
                 .child(div().flex().flex_col().min_w_0().gap_1()
-                    .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child("Game profiles"))
-                    .child(div().text_sm().text_color(muted).child(detail)))
-                .child(Button::new("overview-games").compact().label("Browse games")
+                    .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(crate::i18n::text("Game profiles")))
+                    .child(div().text_sm().text_color(muted).child(ui_text(detail))))
+                .child(Button::new("overview-games").compact().label(crate::i18n::text("Browse games"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.profile_editor = None;
                         this.set_page(Page::Games, cx);
@@ -161,7 +160,7 @@ impl AppView {
                 .cursor_pointer().hover(move |row| row.bg(Hsla { a: 0.055, ..fg }))
                 .child(games_page::game_artwork(game, 34., 37., cx))
                 .child(div().flex_1().min_w_0().text_sm().truncate().child(game.name.clone()))
-                .child(div().text_xs().text_color(muted).child(description))
+                .child(div().text_xs().text_color(muted).child(ui_text(description)))
                 .child(Icon::new(IconName::ChevronRight).size(px(14.)).text_color(muted))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.set_page(Page::Games, cx);
@@ -207,7 +206,7 @@ impl AppView {
         let side = (width * 0.31).clamp(125., 258.);
         let configure = Button::new(SharedString::from(format!("tile-action-{key}")))
             .primary()
-            .label(tile_action(tile))
+            .label(ui_text(tile_action(tile)))
             .disabled(matches!(tile.status, TileStatus::Connecting))
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
@@ -219,10 +218,10 @@ impl AppView {
                 div().flex().flex_col().gap_1()
                     .child(div().text_size(px(if width < 740. { 27. } else { 33. })).font_weight(FontWeight::SEMIBOLD)
                         .line_height(px(if width < 740. { 32. } else { 39. })).text_color(fg).child(tile_name(tile).to_string()))
-                    .child(div().text_sm().text_color(muted).child(tile_kind(tile))),
+                    .child(div().text_sm().text_color(muted).child(ui_text(tile_kind(tile)))),
             );
         if let TileStatus::Failed(error) = &tile.status {
-            summary = summary.child(div().text_sm().text_color(cx.theme().danger).child(connection_error(error)));
+            summary = summary.child(div().text_sm().text_color(cx.theme().danger).child(ui_text(connection_error(error))));
         }
         summary = summary.child(h_flex().child(configure));
 
@@ -242,14 +241,14 @@ impl AppView {
             );
         if let TileStatus::Connected(r) = &tile.status {
             let mut stats = Vec::new();
-            let value = |text: String| div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(text);
+            let value = |text: String| div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(ui_text(text));
             if let Some(dpi) = r.dpi.filter(|dpi| *dpi > 0.) {
                 stats.push(("Sensitivity", value(format!("{dpi:.0} DPI"))));
             }
             if r.polling_read_only && r.polling_rates.is_empty() {
                 stats.push(("Polling rate", value("Perfect Polling".to_string())));
             } else if let Some(rate) = r.polling_hz {
-                stats.push(("Polling rate", value(format!("{rate:.0} Hz"))));
+                stats.push(("Polling rate", value(crate::ui_format!("{rate:.0} Hz", "{rate:.0} Гц"))));
             }
             if let Some(percent) = r.battery {
                 let label = if r.charging { "Battery · charging" } else { "Battery" };
@@ -264,7 +263,7 @@ impl AppView {
                     strip = strip.child(
                         div().flex().flex_col().min_w_0().flex_1().px_4().gap_1()
                             .when(i > 0, |metric| metric.border_l_1().border_color(cx.theme().border))
-                            .child(div().text_xs().text_color(muted).child(label))
+                            .child(div().text_xs().text_color(muted).child(ui_text(label)))
                             .child(value),
                     );
                 }
@@ -279,24 +278,24 @@ impl AppView {
         let muted = cx.theme().muted_foreground;
         let key = tile.key.clone();
         let button_key = key.clone();
-        let subtitle = h_flex().gap_1p5().flex_wrap().text_xs().text_color(muted).child(tile_kind(tile));
+        let subtitle = h_flex().gap_1p5().flex_wrap().text_xs().text_color(muted).child(ui_text(tile_kind(tile)));
         let subtitle = match &tile.status {
             TileStatus::Connected(r) => {
                 let mut row = subtitle;
                 if let Some(link) = &r.connection {
-                    row = row.child(format!("· {link}"));
+                    row = row.child(format!("· {}", crate::i18n::tr(link)));
                 }
                 if let Some(battery) = r.battery {
                     row = row.child(status_icons::battery(battery, r.charging, cx))
-                        .when(r.charging, |row| row.child("charging"));
+                        .when(r.charging, |row| row.child(crate::i18n::text("charging")));
                 }
                 if let Some(rate) = r.polling_hz {
-                    row = row.child(format!("· {rate:.0} Hz"));
+                    row = row.child(crate::ui_format!("· {rate:.0} Hz", "· {rate:.0} Гц"));
                 }
                 row
             }
-            TileStatus::Connecting => subtitle.child("· Connecting…"),
-            TileStatus::Failed(error) => subtitle.child(format!("· {}", connection_error(error))),
+            TileStatus::Connecting => subtitle.child(crate::i18n::text("· Connecting…")),
+            TileStatus::Failed(error) => subtitle.child(format!("· {}", crate::i18n::tr(&connection_error(error)))),
             TileStatus::Idle => subtitle,
         };
         h_flex()
@@ -315,7 +314,7 @@ impl AppView {
             .child(
                 Button::new(SharedString::from(format!("tile-action-{key}")))
                     .compact()
-                    .label(tile_action(tile))
+                    .label(ui_text(tile_action(tile)))
                     .disabled(matches!(tile.status, TileStatus::Connecting))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
@@ -353,24 +352,22 @@ impl AppView {
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(fg)
-                            .child("Mouse access is blocked"),
+                            .child(crate::i18n::text("Mouse access is blocked")),
                     )
                     .child(
                         Button::new("fix-hid-permissions")
                             .primary()
                             .small()
-                            .label(if running { "Waiting…" } else { "Fix permissions" })
+                            .label(ui_text(if running { "Waiting…" } else { "Fix permissions" }))
                             .disabled(running)
                             .on_click(cx.listener(|this, _, _, cx| this.fix_hid_permissions(cx))),
                     ),
             )
             .child(
-                div().text_xs().text_color(muted).child(
-                    "Linux needs a udev rule to let OpenMouse Desktop open supported mice. Fixing it asks for your password once.",
-                ),
+                div().text_xs().text_color(muted).child(crate::i18n::text("Linux needs a udev rule to let OpenMouse Desktop open supported mice. Fixing it asks for your password once.")),
             );
         if let UdevFix::Failed { error, command } = &self.udev_fix {
-            card = card.child(div().text_xs().text_color(cx.theme().danger).child(error.clone()));
+            card = card.child(div().text_xs().text_color(cx.theme().danger).child(ui_text(error.clone())));
             if let Some(command) = command.clone() {
                 card = card.child(
                     h_flex()
@@ -379,13 +376,13 @@ impl AppView {
                         .gap_2()
                         .text_xs()
                         .text_color(muted)
-                        .child(div().flex_1().truncate().child("Or run it in a terminal"))
+                        .child(div().flex_1().truncate().child(crate::i18n::text("Or run it in a terminal")))
                         .child(
                             Button::new("copy-udev-command")
                                 .ghost()
                                 .small()
                                 .icon(IconName::Copy)
-                                .label("Copy command")
+                                .label(crate::i18n::text("Copy command"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
                                     this.show_toast("Copied udev install command", false, cx);

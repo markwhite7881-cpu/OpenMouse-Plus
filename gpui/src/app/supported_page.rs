@@ -1,6 +1,7 @@
 //! Supported devices page: the device types and models in the supported
 //! catalog (`crate::supported_catalog`), with search and brand filters.
 
+use crate::app::widgets::ui_text;
 use super::*;
 use crate::supported_catalog::Device;
 use gpui_kit::component::button::ButtonCustomVariant;
@@ -45,7 +46,7 @@ fn filter_button(id: String, label: String, selected: bool, cx: &App) -> Button 
         .border_color(edge)
         .text_xs()
         .font_weight(FontWeight::MEDIUM)
-        .label(label)
+        .label(ui_text(label))
 }
 
 impl AppView {
@@ -72,7 +73,7 @@ impl AppView {
     }
 
     fn new_supported_search(query: String, window: &mut Window, cx: &mut Context<Self>) -> (Entity<InputState>, Subscription) {
-        let state = cx.new(|cx| InputState::new(window, cx).placeholder("Search brand or model").default_value(query));
+        let state = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::text("Search brand or model")).default_value(query));
         let changed = cx.subscribe(&state, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -122,7 +123,7 @@ impl AppView {
         // The picked type, or the first one until something is picked (or after a refresh dropped it).
         let kind = catalog.types.iter().find(|k| k.id == self.supported_kind).or(catalog.types.first());
         let (kind_id, label) = kind.map_or(("", "devices".to_string()), |k| (k.id.as_str(), k.label.clone()));
-        let noun = label.to_lowercase();
+        let noun = crate::i18n::tr(&label.to_lowercase());
         let list: Vec<&Device> = catalog.devices.iter().filter(|d| d.kind == kind_id).collect();
 
         let query = self.supported_search.as_ref().map(|(state, _)| state.read(cx).value().to_lowercase()).unwrap_or_default();
@@ -136,14 +137,15 @@ impl AppView {
         let brands = list.chunk_by(|a, b| a.brand == b.brand).count();
         let confirmed = list.iter().filter(|d| d.confirmed()).count();
         let summary = if confirmed == list.len() {
-            format!("{} {noun} from {brands} brands work with OpenMouse. Plug one in and it shows up on Overview.", list.len())
+            crate::ui_format!("{} {noun} from {brands} brands work with OpenMouse. Plug one in and it shows up on Overview.", "Поддерживаются {} {noun} от {brands} брендов. Подключённое устройство появится в разделе «Обзор».", list.len())
         } else {
-            format!(
-                "{} {noun} from {brands} brands. {confirmed} are confirmed on real hardware; the rest have a driver that still needs a hardware test.",
+            crate::ui_format!(
+                "{} {noun} from {brands} brands. {confirmed} are confirmed on real hardware; the rest have a driver that still needs a hardware test.", "Моделей: {} ({noun}), брендов: {brands}. Проверено на устройствах: {confirmed}. Для остальных драйверы ещё проверяются.",
                 list.len()
             )
         };
         let header = h_flex()
+            .child(Button::new("support-local").compact().label(crate::i18n::text("Connected hardware and drivers")).on_click(cx.listener(|this, _, _, cx| { this.support_catalog_open = false; cx.notify(); })))
             .justify_between()
             .items_start()
             .gap_4()
@@ -152,15 +154,15 @@ impl AppView {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Supported devices"))
-                    .child(div().text_sm().text_color(muted).child(summary)),
+                    .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::text("Supported devices")))
+                    .child(div().text_sm().text_color(muted).child(ui_text(summary))),
             )
             .child(
                 Button::new("supported-site")
                     .ghost()
                     .small()
                     .icon(IconName::Globe)
-                    .label("Full list & progress")
+                    .label(crate::i18n::text("Full list & progress"))
                     .on_click(cx.listener(|_, _, _, cx| cx.open_url(SUPPORTED_URL))),
             );
 
@@ -183,7 +185,7 @@ impl AppView {
             .child(kinds);
 
         let mut brand_row = h_flex().flex_wrap().gap_2().child(
-            filter_button("brand-all".into(), format!("All {}", hits.len()), picked.is_none(), cx).on_click(cx.listener(
+            filter_button("brand-all".into(), crate::ui_format!("All {}", "Все {}", hits.len()), picked.is_none(), cx).on_click(cx.listener(
                 |this, _, _, cx| {
                     this.supported_brand = None;
                     cx.notify();
@@ -225,12 +227,12 @@ impl AppView {
         }
         if hidden_brands > 0 {
             brand_row = brand_row.child(
-                div().text_xs().text_color(muted).child(format!("and {hidden_brands} more brands, search to find them")),
+                div().text_xs().text_color(muted).child(crate::ui_format!("and {hidden_brands} more brands, search to find them", "другие бренды: {hidden_brands}; их можно найти через поиск")),
             );
         }
 
         let clear =|cx: &mut Context<Self>| {
-            Button::new("supported-clear").ghost().small().label("Clear filters").on_click(cx.listener(
+            Button::new("supported-clear").ghost().small().label(crate::i18n::text("Clear filters")).on_click(cx.listener(
                 |this, _, window, cx| {
                     this.supported_brand = None;
                     if let Some((state, _)) = &this.supported_search {
@@ -248,12 +250,12 @@ impl AppView {
                     .items_center()
                     .gap_2()
                     .py_8()
-                    .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(format!("No supported {noun} match")))
+                    .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::ui_format!("No supported {noun} match", "Совпадений нет: {noun}")))
                     .child(
                         div()
                             .text_sm()
                             .text_color(muted)
-                            .child("It may still be in progress. Check the full list, or ask on Discord."),
+                            .child(crate::i18n::text("It may still be in progress. Check the full list, or ask on Discord.")),
                     )
                     .child(
                         h_flex()
@@ -273,15 +275,15 @@ impl AppView {
             let visible = &shown[..shown.len().min(MAX_MODELS)];
             if filtering || visible.len() < shown.len() {
                 let note = if visible.len() < shown.len() {
-                    format!("Showing the first {} of {} {noun}. Search or pick a brand to see the rest.", visible.len(), shown.len())
+                    crate::ui_format!("Showing the first {} of {} {noun}. Search or pick a brand to see the rest.", "Показаны первые {} из {} ({noun}). Используйте поиск или выберите бренд, чтобы увидеть другие модели.", visible.len(), shown.len())
                 } else {
-                    format!("Showing {} of {}", shown.len(), list.len())
+                    crate::ui_format!("Showing {} of {}", "Показано {} из {}", shown.len(), list.len())
                 };
                 results = results.child(
                     h_flex()
                         .justify_between()
                         .items_center()
-                        .child(div().text_xs().text_color(muted).child(note))
+                        .child(div().text_xs().text_color(muted).child(ui_text(note)))
                         .when(filtering, |row| row.child(clear(cx))),
                 );
             }
@@ -314,7 +316,7 @@ impl AppView {
                 }
                 if !untested.is_empty() {
                     card = card
-                        .child(div().text_xs().text_color(muted).child("Driver ready, not yet confirmed on hardware"))
+                        .child(div().text_xs().text_color(muted).child(crate::i18n::text("Driver ready, not yet confirmed on hardware")))
                         .child(chips(untested.iter().map(|d| d.model.clone()).collect(), muted));
                 }
                 results = results.child(card);

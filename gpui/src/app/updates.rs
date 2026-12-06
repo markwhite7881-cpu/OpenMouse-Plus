@@ -1,5 +1,6 @@
 //! The update check and the Updates page.
 
+use crate::app::widgets::ui_text;
 use super::*;
 use futures::StreamExt as _;
 
@@ -18,7 +19,7 @@ pub(super) enum UpdateState {
 }
 
 fn format_mb(bytes: u64) -> String {
-    format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    crate::ui_format!("{:.1} MB", "{:.1} МБ", bytes as f64 / (1024.0 * 1024.0))
 }
 
 /// Colours a list row needs, copied into the list's `'static` render closure.
@@ -48,7 +49,7 @@ pub(super) fn release_row(entry: &crate::changelog::Entry, current: bool, c: Pag
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c.muted)
-                    .child(platform_label),
+                    .child(ui_text(platform_label)),
             );
         }
         for (kind, lines) in section.groups {
@@ -62,14 +63,14 @@ pub(super) fn release_row(entry: &crate::changelog::Entry, current: bool, c: Pag
                 .flex()
                 .flex_col()
                 .gap_1p5()
-                .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(c.fg).child(label));
+                .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(c.fg).child(ui_text(label)));
             for line in lines {
                 group = group.child(
                     h_flex()
                         .gap_2p5()
                         .items_start()
                         .child(div().mt(px(7.)).size(px(4.)).flex_none().rounded_full().bg(Hsla { a: 0.7, ..tone }))
-                        .child(div().flex_1().min_w_0().text_sm().line_height(relative(1.45)).text_color(c.fg).child(line.to_string())),
+                        .child(div().flex_1().min_w_0().text_sm().line_height(relative(1.45)).text_color(c.fg).child(ui_text(line.to_string()))),
                 );
             }
             section_el = section_el.child(group);
@@ -122,7 +123,7 @@ impl AppView {
         }
         let Some(info) = self.update_available.clone() else { return };
         let Some(asset) = info.current_platform_asset().cloned() else {
-            cx.open_url("https://github.com/OpenMouse-Project/Desktop/releases/latest");
+            cx.open_url("https://github.com/markwhite7881-cpu/OpenMouse-Studio/releases/latest");
             return;
         };
         let version = info.version.clone();
@@ -210,7 +211,7 @@ impl AppView {
         if should_toast {
             self.settings.last_notified_update_version = Some(info.version.clone());
             self.settings.save();
-            self.show_toast(format!("OpenMouse Desktop v{} is available - see Updates.", info.version), false, cx);
+            self.show_toast(crate::ui_format!("OpenMouse Studio v{} is available - see Updates.", "Доступна версия OpenMouse Studio {}. Подробности в разделе «Обновления».", info.version), false, cx);
         }
         cx.notify();
     }
@@ -265,14 +266,14 @@ impl AppView {
         let on_click = cx.listener(|this, _, _, cx| this.check_for_updates_now(cx));
         let check_button = Button::new("check-updates")
             .compact()
-            .label("Check for updates")
+            .label(crate::i18n::text("Check for updates"))
             .loading(checking)
             .disabled(checking)
             .on_click(on_click)
             .into_any_element();
         let mut check_button = Some(check_button);
         let mut update_section = self.update_available.as_ref().map(|info| {
-            let notes = info.notes.clone().unwrap_or_default();
+            let notes = crate::i18n::release_notes(info.notes.as_deref().unwrap_or_default());
             let has_asset = info.current_platform_asset().is_some();
             let state = self.update_state.clone();
             let busy = matches!(
@@ -286,13 +287,13 @@ impl AppView {
                         .filter(|&t| t > 0)
                         .map(|t| (*downloaded as f32 / t as f32).clamp(0.0, 1.0));
                     let label = match *total {
-                        Some(t) if t > 0 => format!(
-                            "Downloading… {} / {} ({:.0}%)",
+                        Some(t) if t > 0 => crate::ui_format!(
+                            "Downloading… {} / {} ({:.0}%)", "Загрузка… {} из {} ({:.0}%)",
                             format_mb(*downloaded),
                             format_mb(t),
                             frac.unwrap_or(0.0) * 100.0
                         ),
-                        _ => format!("Downloading… {}", format_mb(*downloaded)),
+                        _ => crate::ui_format!("Downloading… {}", "Загрузка… {}", format_mb(*downloaded)),
                     };
                     Some(
                         div()
@@ -300,7 +301,7 @@ impl AppView {
                             .flex_col()
                             .gap_1p5()
                             .pt_2()
-                            .child(div().text_xs().text_color(colors.muted).child(label))
+                            .child(div().text_xs().text_color(colors.muted).child(ui_text(label)))
                             .child(
                                 div()
                                     .w_full()
@@ -324,7 +325,7 @@ impl AppView {
                         .pt_2()
                         .text_xs()
                         .text_color(colors.accent)
-                        .child("Verifying SHA-256 checksum…")
+                        .child(crate::i18n::text("Verifying SHA-256 checksum…"))
                         .into_any_element(),
                 ),
                 UpdateState::Installing => Some(
@@ -332,7 +333,7 @@ impl AppView {
                         .pt_2()
                         .text_xs()
                         .text_color(colors.accent)
-                        .child("Launching installer and restarting…")
+                        .child(crate::i18n::text("Launching installer and restarting…"))
                         .into_any_element(),
                 ),
                 UpdateState::Failed(err) => Some(
@@ -340,7 +341,7 @@ impl AppView {
                         .pt_2()
                         .text_xs()
                         .text_color(cx.theme().danger)
-                        .child(err.clone())
+                        .child(ui_text(err.clone()))
                         .into_any_element(),
                 ),
                 UpdateState::Idle => None,
@@ -359,7 +360,7 @@ impl AppView {
                     Button::new("install-update")
                         .primary()
                         .compact()
-                        .label(label)
+                        .label(ui_text(label))
                         .loading(busy)
                         .disabled(busy)
                         .on_click(cx.listener(|this, _, _, cx| this.download_and_install_update(cx))),
@@ -368,9 +369,9 @@ impl AppView {
             buttons = buttons.child(
                 Button::new("view-release")
                     .compact()
-                    .label("View release")
+                    .label(crate::i18n::text("View release"))
                     .on_click(cx.listener(|_, _, _, cx| {
-                        cx.open_url("https://github.com/OpenMouse-Project/Desktop/releases/latest")
+                        cx.open_url("https://github.com/markwhite7881-cpu/OpenMouse-Studio/releases/latest")
                     })),
             );
 
@@ -404,7 +405,7 @@ impl AppView {
                                                 .text_sm()
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(colors.fg)
-                                                .child(format!("Update available: v{}", info.version)),
+                                                .child(crate::ui_format!("Update available: v{}", "Доступно обновление: v{}", info.version)),
                                         ),
                                 )
                                 .children((!notes.is_empty()).then(|| div().text_xs().text_color(colors.muted).child(notes))),
@@ -447,7 +448,7 @@ impl AppView {
                                     .flex()
                                     .flex_col()
                                     .gap_1()
-                                    .child(div().text_xs().text_color(c.muted).child("Installed version"))
+                                    .child(div().text_xs().text_color(c.muted).child(crate::i18n::text("Installed version")))
                                     .child(
                                         h_flex()
                                             .gap_2p5()
@@ -466,8 +467,8 @@ impl AppView {
                     .gap_1()
                     .pt_6()
                     .pb_1()
-                    .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(c.fg).child("Release notes"))
-                    .children(entries.is_empty().then(|| div().text_sm().text_color(c.muted).child("No release notes yet.")))
+                    .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(c.fg).child(crate::i18n::text("Release notes")))
+                    .children(entries.is_empty().then(|| div().text_sm().text_color(c.muted).child(crate::i18n::text("No release notes yet."))))
                     .into_any_element(),
                 n => match entries.get(n - UPDATES_LEADING_ROWS) {
                     Some(entry) => release_row(entry, entry.version == APP_VERSION, c),

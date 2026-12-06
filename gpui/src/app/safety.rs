@@ -1,6 +1,7 @@
 //! Safe device writes: reporting failures, reading the mouse back afterwards,
 //! and asking before risky changes (the judgements are in `crate::write_safety`).
 
+use crate::app::widgets::ui_text;
 use super::*;
 use crate::write_safety::{self, same_value};
 use serde_json::Value;
@@ -98,7 +99,7 @@ impl AppView {
         if !self.devices.queued.is_empty() {
             return;
         }
-        self.show_toast(format!("{what} saved to your mouse."), false, cx);
+        self.show_toast(crate::ui_format!("{what} saved to your mouse.", "Изменения сохранены в мыши: {what}.", what = crate::i18n::tr(&what.to_string())), false, cx);
         if self.settings.save_sound {
             crate::audio::play(crate::audio::Chime::Success);
         }
@@ -135,19 +136,19 @@ impl AppView {
             let key = tile.key.clone();
             self.reset_sliders(&key);
         }
-        let doing = if self.devices.writing.as_deref() == Some(CHECKING) { "checking" } else { "saving" };
-        self.show_toast(format!("Still {doing} the last change. Try again in a moment."), true, cx);
+        let doing = if self.devices.writing.as_deref() == Some(CHECKING) { crate::i18n::text("checking") } else { crate::i18n::text("saving") };
+        self.show_toast(crate::ui_format!("Still {doing} the last change. Try again in a moment.", "Ещё выполняется предыдущее изменение ({doing}). Повторите попытку чуть позже.", doing = crate::i18n::tr(&doing.to_string())), true, cx);
         true
     }
 
     /// What to say while the device is occupied: `writing`, or that the mouse
     /// is being read back.
     pub(super) fn progress_label(&self, writing: &'static str) -> &'static str {
-        if self.devices.writing.as_deref() == Some(CHECKING) {
+        crate::i18n::text(if self.devices.writing.as_deref() == Some(CHECKING) {
             "Checking…"
         } else {
             writing
-        }
+        })
     }
 
     /// Shows a failed write on the device's page, or as a message if the user
@@ -288,7 +289,7 @@ impl AppView {
         }
         self.reset_sliders(key);
         if !differs.is_empty() {
-            let text = format!("The device reports a different value for {}. The page shows what it has.", differs.join(", "));
+            let text = crate::ui_format!("The device reports a different value for {}. The page shows what it has.", "Устройство вернуло другое значение для параметра «{}». Показаны данные устройства.", differs.join(", "));
             crate::logging::log(&format!("[device] read back differs: {}", differs.join(", ")));
             self.write_failed_text(key, text, cx);
         }
@@ -345,7 +346,7 @@ impl AppView {
     pub(super) fn ask_before_clearing_profile(&mut self, game: &str, device: &str, cx: &mut Context<Self>) {
         self.confirm = Some(Confirm {
             title: "Clear this profile?".into(),
-            detail: format!("The saved settings for {} on this device will be deleted.", self.game_name(game)),
+            detail: crate::ui_format!("The saved settings for {} on this device will be deleted.", "Сохранённые на этом устройстве настройки для {} будут удалены.", self.game_name(game)),
             proceed: "Clear profile",
             then: Some(Pending::ClearProfile { game: game.to_string(), device: device.to_string() }),
             motion: transient::SurfaceMotion::enter(std::time::Instant::now(), cx.reduce_motion()),
@@ -356,7 +357,7 @@ impl AppView {
     pub(super) fn ask_before_removing_game(&mut self, game: &str, cx: &mut Context<Self>) {
         self.confirm = Some(Confirm {
             title: "Remove from your list?".into(),
-            detail: format!("{} and its profiles will be deleted. The program itself stays.", self.game_name(game)),
+            detail: crate::ui_format!("{} and its profiles will be deleted. The program itself stays.", "{} и его профили будут удалены из списка. Приложение останется на компьютере.", self.game_name(game)),
             proceed: "Remove",
             then: Some(Pending::RemoveGame(game.to_string())),
             motion: transient::SurfaceMotion::enter(std::time::Instant::now(), cx.reduce_motion()),
@@ -412,10 +413,10 @@ impl AppView {
         // A dismissed action has no handler or keyboard tab stop.
         let buttons = h_flex().gap_2().justify_end()
             .child(Button::new("confirm-cancel")
-                .ghost().label("Cancel").tab_stop(active)
+                .ghost().label(crate::i18n::text("Cancel")).tab_stop(active)
                 .when(active, |button| button.on_click(cx.listener(|this, _, _, cx| this.answer_confirm(false, cx)))))
             .child(Button::new("confirm-proceed")
-                .primary().label(confirm.proceed).tab_stop(active)
+                .primary().label(ui_text(confirm.proceed)).tab_stop(active)
                 .when(active, |button| button.on_click(cx.listener(|this, _, _, cx| this.answer_confirm(true, cx)))));
         Some(
             div()
@@ -445,8 +446,8 @@ impl AppView {
                         .bg(Hsla { a: 1.0, ..cx.theme().sidebar })
                         .shadow_lg()
                         .text_color(cx.theme().foreground)
-                        .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(confirm.title.clone()))
-                        .child(div().text_sm().text_color(cx.theme().muted_foreground).child(confirm.detail.clone()))
+                        .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(ui_text(confirm.title.clone())))
+                        .child(div().text_sm().text_color(cx.theme().muted_foreground).child(ui_text(confirm.detail.clone())))
                         .child(buttons),
                 )
                 .when(!active, |overlay| overlay.child(div().absolute().inset_0().occlude()))

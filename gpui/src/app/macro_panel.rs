@@ -1,6 +1,7 @@
 //! The macro editor on a mouse's Buttons tab: record key presses, then store
 //! them on the mouse. `js/macros.ts` says what each mouse allows.
 
+use crate::app::widgets::ui_text;
 use super::*;
 use super::widgets::panel;
 use crate::hid::MacroPanel;
@@ -53,7 +54,7 @@ impl MacroEditor {
         if down == was_down { return; }
         // Reserve room for each pending release, including this press.
         if down && self.steps.len() + self.held.len() + 2 > most {
-            self.error = Some(format!("This macro holds {most} steps."));
+            self.error = Some(crate::ui_format!("This macro holds {most} steps.", "Этот макрос вмещает до {most} шагов."));
             return;
         }
         if let (Some(last), Some(previous)) = (self.last_event, self.steps.last_mut()) {
@@ -88,7 +89,7 @@ impl MacroEditor {
         new.push(step(key, false));
         new.extend(modifiers.iter().rev().map(|m| step(m, false)));
         if self.steps.len() + new.len() > most {
-            self.error = Some(format!("This macro is full: it holds {most} steps."));
+            self.error = Some(crate::ui_format!("This macro is full: it holds {most} steps.", "Макрос заполнен. Максимальное число шагов: {most}."));
             return;
         }
         self.error = None;
@@ -153,8 +154,8 @@ impl AppView {
         let event_editor = spec.event_editor;
         let device = if self.devices.tiles.get(self.devices.selected).is_some_and(|t| t.keyboard) { "keyboard" } else { "mouse" };
         let button = self.macros.button.or_else(|| spec.buttons.first().map(|b| b.value)).unwrap_or(0);
-        let note = |text: String| div().text_xs().text_color(muted).child(text);
-        let label = |text: &'static str| div().text_xs().text_color(muted).child(text);
+        let note = |text: String| div().text_xs().text_color(muted).child(ui_text(text));
+        let label = |text: &'static str| div().text_xs().text_color(muted).child(ui_text(text));
         let mut card = panel(cx)
             .child(super::device_overview::card_title("Macros", cx))
             .child(note(spec.note.clone()));
@@ -206,7 +207,7 @@ impl AppView {
             }));
         }
         for ms in DELAYS {
-            delays = delays.child(self.chip(format!("macro-delay-{ms}"), format!("{ms} ms"), (!event_editor || self.macros.fixed_timing) && self.macros.delay() == ms, cx, move |this, cx| {
+            delays = delays.child(self.chip(format!("macro-delay-{ms}"), crate::ui_format!("{ms} ms", "{ms} мс"), (!event_editor || self.macros.fixed_timing) && self.macros.delay() == ms, cx, move |this, cx| {
                 this.macros.delay = Some(ms);
                 this.macros.fixed_timing = true;
                 cx.notify();
@@ -231,7 +232,7 @@ impl AppView {
                     .cursor_pointer()
                     .text_sm()
                     .text_color(muted)
-                    .child(if event_editor { "Click here to record. Hold and release keys in the order you want." } else { "Click here, then type. Each key is added as a press and a release." })
+                    .child(ui_text(if event_editor { "Click here to record. Hold and release keys in the order you want." } else { "Click here, then type. Each key is added as a press and a release." }))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.macros.end_capture(most);
                         window.focus(&focus, cx)
@@ -271,8 +272,8 @@ impl AppView {
         if spec.mouse {
             let mut clicks = h_flex().gap_1().flex_wrap();
             for name in ["Left", "Right", "Middle", "Back", "Forward"] {
-                clicks = clicks.child(self.chip(format!("macro-click-{name}"), format!("+ {name} click"), false, cx, move |this, cx| {
-                    let key = format!("Mouse {name}");
+                clicks = clicks.child(self.chip(format!("macro-click-{name}"), crate::ui_format!("+ {name} click", "+ нажатие {name}"), false, cx, move |this, cx| {
+                    let key = crate::ui_format!("Mouse {name}", "Мышь {name}");
                     if event_editor {
                         this.macros.end_capture(most);
                         let now = Instant::now();
@@ -296,19 +297,19 @@ impl AppView {
                     .rounded_md()
                     .bg(Hsla { a: 0.08, ..fg })
                     .text_xs()
-                    .child(format!("{arrow} {} · {} ms", step.key, step.delay))
+                    .child(crate::ui_format!("{arrow} {} · {} ms", "{arrow} {} · {} мс", step.key, step.delay))
                     .when(event_editor, |row| row.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
                         this.macros.end_capture(most);
                         this.macros.edit_event(index, window, cx);
                     }))),
             );
         }
-        card = card.child(note(format!("{} of {most} steps", self.macros.steps.len()))).child(steps);
+        card = card.child(note(crate::ui_format!("{} of {most} steps", "Шагов: {} из {most}", self.macros.steps.len()))).child(steps);
 
         let empty = self.macros.steps.is_empty();
         let busy = self.macros.busy;
         let small = |id: &'static str, text: &'static str, enabled: bool| {
-            Button::new(id).compact().ghost().label(text).disabled(!enabled)
+            Button::new(id).compact().ghost().label(ui_text(text)).disabled(!enabled)
         };
         if event_editor {
             card = card.child(small("macro-add-step", "Add event", !busy && self.macros.steps.len() < most)
@@ -390,7 +391,7 @@ impl AppView {
         actions = actions.child(
             Button::new("macro-save")
                 .compact()
-                .label(if confirming { "Erase the others and save" } else if device == "keyboard" { "Save to keyboard" } else { "Save to mouse" })
+                .label(ui_text(if confirming { "Erase the others and save" } else if device == "keyboard" { "Save to keyboard" } else { "Save to mouse" }))
                 .disabled(busy || (event_editor && self.macros.editing.is_some()))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if warns && !this.macros.confirming {
