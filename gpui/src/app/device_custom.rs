@@ -155,7 +155,7 @@ impl AppView {
                         .ok()
                         .and_then(|r| r.with_guessed_format().ok())
                         .and_then(|r| r.into_dimensions().ok())
-                        .ok_or("That file isn't an image OpenMouse can read.")?;
+                        .ok_or("That file isn't an image OpenMouse+ can read.")?;
                     let root = dirs::config_dir()
                         .map(|d| d.join("openmouse").join("device-art-overrides"))
                         .ok_or("Couldn't save the picture.")?;

@@ -364,7 +364,7 @@ impl AppView {
                     ),
             )
             .child(
-                div().text_xs().text_color(muted).child(crate::i18n::text("Linux needs a udev rule to let OpenMouse Desktop open supported mice. Fixing it asks for your password once.")),
+                div().text_xs().text_color(muted).child(crate::i18n::text("Linux needs a udev rule to let OpenMouse+ open supported mice. Fixing it asks for your password once.")),
             );
         if let UdevFix::Failed { error, command } = &self.udev_fix {
             card = card.child(div().text_xs().text_color(cx.theme().danger).child(ui_text(error.clone())));

@@ -33,6 +33,7 @@ pub(super) fn accent_badge(text: impl Into<SharedString>, accent: Hsla, ink: Hsl
 pub(super) fn segmented(cx: &App) -> Div {
     h_flex()
         .flex_wrap()
+        .max_w_full()
         .self_start()
         .gap_0p5()
         .p(px(3.))
@@ -91,7 +92,7 @@ impl AppView {
         if tile.keyboard && tile.key.eq_ignore_ascii_case("373b:105d") && tile.art.is_none() {
             // An offline outline of the actual 61-key ANSI layout.
             let unit = side / 16.0;
-            let (case, cap) = if crate::theme::monochrome_active() { (0x353535, 0xe2e2e2) } else { (0x32353b, 0xe0e2e5) };
+            let (case, cap) = (0x32353b, 0xe0e2e5);
             let mut board = div().absolute().top(px((side - unit * 5.4) / 2.0))
                 .left(px(unit * 0.3)).w(px(unit * 15.4)).h(px(unit * 5.4))
                 .rounded(px(unit * 0.22)).bg(rgb(case));
@@ -165,6 +166,8 @@ impl AppView {
         div()
             .id(SharedString::from(id))
             .cursor_pointer()
+            .flex_none()
+            .max_w_full()
             .px_3()
             .py_1()
             .rounded_md()

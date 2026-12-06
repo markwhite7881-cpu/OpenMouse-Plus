@@ -21,9 +21,18 @@ mod imp {
         // KB, rounded up to at least 1 so an empty/odd build never reports 0.
         let size_kb = ((payload::uncompressed_bytes() / 1024) as u32).max(1);
 
+        if let Ok(run) = hkcu.open_subkey_with_flags(RUN_KEY, winreg::enums::KEY_READ | winreg::enums::KEY_WRITE) {
+            if let Ok(old) = run.get_value::<String, _>(paths::PREVIOUS_DISPLAY_NAME) {
+                let expected = format!("\"{}\" --autostart", app_exe);
+                if old.eq_ignore_ascii_case(&expected) {
+                    run.set_value(paths::APP_DISPLAY_NAME, &old).map_err(|e| e.to_string())?;
+                    run.delete_value(paths::PREVIOUS_DISPLAY_NAME).map_err(|e| e.to_string())?;
+                }
+            }
+        }
         key.set_value("DisplayName", &paths::APP_DISPLAY_NAME.to_string()).map_err(|e| e.to_string())?;
         key.set_value("DisplayVersion", &paths::APP_VERSION.to_string()).map_err(|e| e.to_string())?;
-        key.set_value("Publisher", &"OpenMouse Studio".to_string()).map_err(|e| e.to_string())?;
+        key.set_value("Publisher", &"OpenMouse+".to_string()).map_err(|e| e.to_string())?;
         key.set_value("InstallLocation", &install_dir).map_err(|e| e.to_string())?;
         key.set_value("DisplayIcon", &format!("{app_exe},0")).map_err(|e| e.to_string())?;
         key.set_value("UninstallString", &format!("\"{uninstaller}\" {}", crate::UNINSTALL_ARG)).map_err(|e| e.to_string())?;
@@ -38,7 +47,7 @@ mod imp {
         let key = RegKey::predef(HKEY_CURRENT_USER).open_subkey(UNINSTALL_KEY).ok()?;
         let dir: String = key.get_value("InstallLocation").ok()?;
         let path = std::path::PathBuf::from(dir);
-        (path.is_absolute() && path.file_name().is_some_and(|name| name.eq_ignore_ascii_case(paths::APP_DISPLAY_NAME))).then_some(path)
+        (path.is_absolute() && paths::is_install_folder(&path)).then_some(path)
     }
 
     pub fn remove() -> Result<(), String> {

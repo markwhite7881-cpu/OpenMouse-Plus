@@ -22,7 +22,7 @@ pub(super) fn battery(percent: f64, charging: bool, cx: &App) -> Div {
         (IconName::BatteryFull, 0x4ade80, 0x15803d)
     };
     // Bright ink on a dark theme, deep ink on a light one.
-    let ink = crate::theme::diagnostic_color(rgb(if cx.theme().background.l < 0.5 { on_dark } else { on_light }).into());
+    let ink = rgb(if cx.theme().background.l < 0.5 { on_dark } else { on_light }).into();
     h_flex()
         .items_center()
         .gap_1p5()

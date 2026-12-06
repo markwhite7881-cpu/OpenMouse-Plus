@@ -144,15 +144,16 @@ impl AppView {
                 list.len()
             )
         };
-        let header = h_flex()
+        let header = div().flex().flex_col().items_start().gap_2()
             .child(Button::new("support-local").compact().label(crate::i18n::text("Connected hardware and drivers")).on_click(cx.listener(|this, _, _, cx| { this.support_catalog_open = false; cx.notify(); })))
-            .justify_between()
+            .child(h_flex().w_full().flex_wrap().justify_between()
             .items_start()
             .gap_4()
             .child(
                 div()
                     .flex()
                     .flex_col()
+                    .flex_grow(1.).flex_basis(px(260.)).min_w_0().max_w_full()
                     .gap_1()
                     .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::text("Supported devices")))
                     .child(div().text_sm().text_color(muted).child(ui_text(summary))),
@@ -164,9 +165,8 @@ impl AppView {
                     .icon(IconName::Globe)
                     .label(crate::i18n::text("Full list & progress"))
                     .on_click(cx.listener(|_, _, _, cx| cx.open_url(SUPPORTED_URL))),
-            );
+            ));
 
-        // Same segmented switch as the Marketplace's Plugins / Themes tabs.
         let mut kinds = h_flex().flex_none().gap_1().p_1().rounded_lg().bg(Hsla { a: 0.08, ..fg });
         for k in &catalog.types {
             let id = k.id.clone();

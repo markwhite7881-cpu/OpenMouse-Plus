@@ -16,14 +16,35 @@ mod imp {
         shell_link.create_lnk(link).map_err(|e| e.to_string())
     }
 
+    // Only remove a shortcut from a preceding install if it still points at our executable.
+    fn remove_previous_link(link: &Path) {
+        use std::os::windows::process::CommandExt;
+        if crate::registry::installed_location().as_deref() != Some(paths::install_dir().as_path()) {
+            return;
+        }
+        let old = link.with_file_name(format!("{}.lnk", paths::PREVIOUS_DISPLAY_NAME));
+        if !old.is_file() { return; }
+        let _ = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command",
+                r#"$link=(New-Object -ComObject WScript.Shell).CreateShortcut($env:OPENMOUSE_OLD_LINK); if ($link.TargetPath -eq $env:OPENMOUSE_OWN_EXE) { Remove-Item -LiteralPath $env:OPENMOUSE_OLD_LINK }"#])
+            .env("OPENMOUSE_OLD_LINK", old)
+            .env("OPENMOUSE_OWN_EXE", paths::app_exe_path())
+            .creation_flags(0x0800_0000)
+            .status();
+    }
+
     pub fn create_start_menu() -> Result<(), String> {
         let link = paths::start_menu_shortcut_path().ok_or(text("Start menu folder not found.", "Папка меню «Пуск» не найдена."))?;
-        write_lnk(&paths::app_exe_path(), &link)
+        write_lnk(&paths::app_exe_path(), &link)?;
+        remove_previous_link(&link);
+        Ok(())
     }
 
     pub fn create_desktop() -> Result<(), String> {
         let link = paths::desktop_shortcut_path().ok_or(text("Desktop folder not found.", "Папка рабочего стола не найдена."))?;
-        write_lnk(&paths::app_exe_path(), &link)
+        write_lnk(&paths::app_exe_path(), &link)?;
+        remove_previous_link(&link);
+        Ok(())
     }
 
     pub fn remove_start_menu() {

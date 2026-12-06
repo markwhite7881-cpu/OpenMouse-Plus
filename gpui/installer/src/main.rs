@@ -79,7 +79,7 @@ impl InstallerView {
             uninstall_mode,
             screen: Screen::Start,
             error: None,
-            desktop_shortcut: true,
+            desktop_shortcut: openmouse_installer::registry::installed_location().is_none() || paths::has_desktop_shortcut(),
             devices: DeviceScan::Scanning,
             self_delete_on_exit,
             delete_data: false,
@@ -147,12 +147,12 @@ impl InstallerView {
                 .child(div().text_sm().text_color(muted).child(text("Looking for your devices…", "Ищем мыши и клавиатуры…")))
                 .into_any_element(),
             DeviceScan::Unavailable => {
-                div().text_sm().text_color(muted).child(text("Couldn’t check for devices. OpenMouse will find them when it starts.", "Не удалось проверить устройства. OpenMouse Studio повторит поиск при запуске.")).into_any_element()
+                div().text_sm().text_color(muted).child(text("Couldn’t check for devices. OpenMouse+ will find them when it starts.", "Не удалось проверить устройства. OpenMouse+ повторит поиск при запуске.")).into_any_element()
             }
             DeviceScan::Found(found) if found.is_empty() => div()
                 .text_sm()
                 .text_color(muted)
-                .child(text("None plugged in right now. OpenMouse picks a device up as soon as you plug one in.", "Сейчас нет поддерживаемых устройств. Подключи мышь или клавиатуру, и OpenMouse Studio её обнаружит."))
+                .child(text("None plugged in right now. OpenMouse+ picks a device up as soon as you plug one in.", "Сейчас нет поддерживаемых устройств. Подключи мышь или клавиатуру, и OpenMouse+ её обнаружит."))
                 .into_any_element(),
             DeviceScan::Found(found) => div()
                 .flex()
@@ -281,7 +281,7 @@ impl InstallerView {
                 div()
                     .flex()
                     .flex_col()
-                    .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("OpenMouse Studio"))
+                    .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("OpenMouse+"))
                     .child(div().text_xs().text_color(muted).child(subtitle.to_string())),
             )
     }
@@ -305,14 +305,14 @@ impl Render for InstallerView {
                 .flex_col()
                 .gap_5()
                 .child(div().text_sm().text_color(muted).child(if self.delete_data {
-                    text("This removes OpenMouse Studio, its shortcuts and its downloaded updates. Your shared profiles and settings are kept.", "Программа, её ярлыки и загруженные обновления Studio будут удалены. Настройки и профили сохранятся.")
+                    text("This removes OpenMouse+, its shortcuts and its downloaded updates. Your shared profiles and settings are kept.", "Программа, её ярлыки и загруженные обновления OpenMouse+ будут удалены. Настройки и профили сохранятся.")
                 } else {
-                    text("This removes OpenMouse Studio and its shortcuts. Your shared profiles and settings are kept.", "Программа и её ярлыки будут удалены. Настройки и профили сохранятся.")
+                    text("This removes OpenMouse+ and its shortcuts. Your shared profiles and settings are kept.", "Программа и её ярлыки будут удалены. Настройки и профили сохранятся.")
                 }))
                 .child(
                     Checkbox::new("delete-data")
                         .checked(self.delete_data)
-                        .label(text("Also remove Studio’s downloaded updates", "Также удалить загруженные обновления Studio"))
+                        .label(text("Also remove downloaded OpenMouse+ updates", "Также удалить загруженные обновления OpenMouse+"))
                         .on_click(cx.listener(|this, checked: &bool, _, cx| {
                             this.delete_data = *checked;
                             cx.notify();
@@ -398,8 +398,8 @@ impl Render for InstallerView {
             Screen::Done => {
                 let (headline, message): (&str, String) = match (&self.error, self.uninstall_mode) {
                     (Some(error), _) => (text("Something went wrong", "Не удалось завершить операцию"), error.clone()),
-                    (None, true) => (text("All done", "Удаление завершено"), text("OpenMouse Studio has been removed.", "OpenMouse Studio удалена.").to_string()),
-                    (None, false) => (text("You're all set", "Установка завершена"), text("OpenMouse Studio is installed and ready to go.", "OpenMouse Studio готова к работе.").to_string()),
+                    (None, true) => (text("All done", "Удаление завершено"), text("OpenMouse+ has been removed.", "OpenMouse+ удалена.").to_string()),
+                    (None, false) => (text("You're all set", "Установка завершена"), text("OpenMouse+ is installed and ready to go.", "OpenMouse+ готова к работе.").to_string()),
                 };
                 // Pops in with the same fade+rise as the step transition
                 // below, just keyed separately so it re-triggers on its own.
@@ -432,7 +432,7 @@ impl Render for InstallerView {
                                 row.child(
                                     Button::new("launch")
                                         .primary()
-                                        .label(text("Launch OpenMouse Studio", "Запустить OpenMouse Studio"))
+                                        .label(text("Launch OpenMouse+", "Запустить OpenMouse+"))
                                         .on_click(cx.listener(|this, _, window, _| {
                                             this.launch_app();
                                             window.remove_window();
@@ -476,7 +476,7 @@ fn main() {
         // Give the calling app a moment to finish `cx.quit()`, then install
         // over it and relaunch.
         std::thread::sleep(Duration::from_millis(400));
-        let keep_desktop = paths::desktop_shortcut_path().is_some_and(|p| p.exists());
+        let keep_desktop = paths::has_desktop_shortcut();
         match openmouse_installer::install(keep_desktop, |_| {}) {
             Ok(()) => {
                 let _ = std::process::Command::new(paths::app_exe_path()).spawn();
@@ -527,9 +527,9 @@ fn main() {
         // render (same ordering the main app's `bin/main.rs` documents).
         let _ = cx.update_window(handle, |_, window, cx| {
             window.set_window_title(if uninstall {
-                text("Uninstall OpenMouse Studio", "Удаление OpenMouse Studio")
+                text("Uninstall OpenMouse+", "Удаление OpenMouse+")
             } else {
-                text("OpenMouse Studio Setup", "Установка OpenMouse Studio")
+                text("OpenMouse+ Setup", "Установка OpenMouse+")
             });
             Theme::change(ThemeMode::Dark, Some(window), cx);
             openmouse_installer::colors::paint(cx);

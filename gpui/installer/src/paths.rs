@@ -5,11 +5,13 @@ use crate::language::text;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-pub const APP_DISPLAY_NAME: &str = "OpenMouse Studio";
+pub const APP_DISPLAY_NAME: &str = "OpenMouse+";
+pub const PREVIOUS_DISPLAY_NAME: &str = "OpenMouse Studio";
+const PREVIOUS_EXE_NAME: &str = "OpenMouse Studio.exe";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const UNINSTALL_EXE_NAME: &str = "openmouse-studio-uninstaller.exe";
 
-/// `%LOCALAPPDATA%\Programs\OpenMouse Studio` on Windows.
+/// `%LOCALAPPDATA%\Programs\OpenMouse+` on Windows.
 pub fn default_install_dir() -> PathBuf {
     dirs::data_local_dir()
         .unwrap_or_else(std::env::temp_dir)
@@ -40,7 +42,7 @@ pub fn choose_install_dir(parent: &Path) -> Result<PathBuf, String> {
 
 /// Accept a new or empty folder, or a previous installation of Studio.
 fn holds_only_our_files(dir: &Path) -> Result<(), String> {
-    let ours = [crate::payload::APP_EXE_NAME, crate::payload::APP_PDB_NAME, UNINSTALL_EXE_NAME];
+    let ours = [PREVIOUS_EXE_NAME, crate::payload::APP_EXE_NAME, crate::payload::APP_PDB_NAME, UNINSTALL_EXE_NAME];
     let unreadable = |e: std::io::Error| format!("{} {}: {e}", text("Could not read folder", "Не удалось прочитать папку"), dir.display());
     let entries = match std::fs::read_dir(dir) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -57,8 +59,12 @@ fn holds_only_our_files(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+pub fn is_install_folder(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| name.eq_ignore_ascii_case(APP_DISPLAY_NAME) || name.eq_ignore_ascii_case(PREVIOUS_DISPLAY_NAME))
+}
+
 fn own_folder(parent: &Path) -> PathBuf {
-    if parent.file_name().is_some_and(|name| name.eq_ignore_ascii_case(APP_DISPLAY_NAME)) {
+    if is_install_folder(parent) {
         parent.to_path_buf()
     } else {
         parent.join(APP_DISPLAY_NAME)
@@ -66,7 +72,14 @@ fn own_folder(parent: &Path) -> PathBuf {
 }
 
 pub fn app_exe_path() -> PathBuf {
-    install_dir().join(crate::payload::APP_EXE_NAME)
+    app_path_in(&install_dir())
+}
+
+// Windows pins and existing shortcuts on a previous installation still refer to this filename.
+fn app_path_in(dir: &Path) -> PathBuf {
+    let current = dir.join(crate::payload::APP_EXE_NAME);
+    let previous = dir.join(PREVIOUS_EXE_NAME);
+    if !current.exists() && previous.is_file() { previous } else { current }
 }
 
 pub fn app_pdb_path() -> PathBuf {
@@ -77,7 +90,7 @@ pub fn uninstaller_exe_path() -> PathBuf {
     install_dir().join(UNINSTALL_EXE_NAME)
 }
 
-/// Only Studio’s downloaded updates are disposable. Both editions use the
+/// Only downloaded OpenMouse+ updates are disposable. Both editions use the
 /// same profile and device settings directories.
 pub fn data_dirs() -> Vec<PathBuf> {
     dirs::data_local_dir().into_iter().map(|dir| dir.join("openmouse-studio/updates")).collect()
@@ -99,6 +112,12 @@ pub fn desktop_shortcut_path() -> Option<PathBuf> {
     dirs::desktop_dir().map(|dir| dir.join(format!("{APP_DISPLAY_NAME}.lnk")))
 }
 
+pub fn has_desktop_shortcut() -> bool {
+    desktop_shortcut_path().is_some_and(|path| {
+        path.is_file() || path.with_file_name(format!("{PREVIOUS_DISPLAY_NAME}.lnk")).is_file()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -113,12 +132,25 @@ mod tests {
 
     #[test]
     fn setup_and_uninstall_keep_studio_separate_from_upstream() {
-        assert_eq!(crate::payload::APP_EXE_NAME, "OpenMouse Studio.exe");
+        assert_eq!(crate::payload::APP_EXE_NAME, "OpenMouse+.exe");
         assert_eq!(own_folder(Path::new("D:/Apps/OpenMouse Desktop")),
-                   Path::new("D:/Apps/OpenMouse Desktop/OpenMouse Studio"));
+                   Path::new("D:/Apps/OpenMouse Desktop/OpenMouse+"));
         for dir in data_dirs() {
             assert!(dir.ends_with("openmouse-studio/updates"));
         }
+    }
+
+    #[test]
+    fn upgrade_preserves_the_executable_referenced_by_existing_pins() {
+        let dir = std::env::temp_dir().join(format!("openmouse-upgrade-path-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(app_path_in(&dir), dir.join("OpenMouse+.exe"));
+        let legacy = dir.join(PREVIOUS_EXE_NAME);
+        std::fs::write(&legacy, []).unwrap();
+        assert_eq!(app_path_in(&dir), legacy);
+        assert!(holds_only_our_files(&dir).is_ok());
+        std::fs::remove_file(legacy).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]

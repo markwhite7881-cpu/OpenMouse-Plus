@@ -52,7 +52,7 @@ fn build_activity(details: String, state_text: String, started: i64) -> activity
     }
     activity
         .timestamps(activity::Timestamps::new().start(started))
-        .assets(activity::Assets::new().large_image(LOGO_ASSET).large_text("OpenMouse"))
+        .assets(activity::Assets::new().large_image(LOGO_ASSET).large_text("OpenMouse+"))
         .buttons(vec![activity::Button::new("OpenMouse Website", WEBSITE)])
 }
 

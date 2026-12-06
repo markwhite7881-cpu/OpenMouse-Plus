@@ -486,7 +486,7 @@ impl AppView {
                     .font_weight(FontWeight::BOLD)
                     .text_color(fg)
                     .text_size(px(15.))
-                    .child("OpenMouse Studio"),
+                    .child("OpenMouse+"),
             );
         h_flex()
             .items_center()

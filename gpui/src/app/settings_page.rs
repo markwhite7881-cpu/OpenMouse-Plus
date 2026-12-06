@@ -190,14 +190,14 @@ impl AppView {
 
     /// Theme, accent and backdrop. These keep their entities and save at once.
     fn render_appearance_card(&self, cx: &mut Context<Self>) -> Div {
-        let selected = if self.settings.custom_theme.is_some() {
+        let selected = if self.local_theme.is_some() {
             None
         } else {
             THEME_CHOICES
                 .iter()
                 .position(|choice| *choice == self.settings.theme)
         };
-        let show_vibrancy = self.settings.custom_theme.is_none() && self.settings.theme == ThemeChoice::Dynamic;
+        let show_vibrancy = self.local_theme.is_none() && self.settings.theme == ThemeChoice::Dynamic;
         let themes = RadioGroup::horizontal("theme-choice").flex_wrap()
             .children(THEME_CHOICES.into_iter().map(|choice| {
                 let description = match choice {
@@ -213,7 +213,6 @@ impl AppView {
                     ThemeChoice::Dark => "Dark surfaces",
                     ThemeChoice::Oled => "True black",
                     ThemeChoice::Light => "Bright, clear",
-                    ThemeChoice::Monochrome => "White accents",
                     ThemeChoice::Dynamic => "From wallpaper",
                 };
                 Radio::new(choice.label())
@@ -263,37 +262,13 @@ impl AppView {
                 cx.notify();
             }));
         let accents = self.render_accent_picker(cx);
-        let custom_subtitle = match self.settings.custom_theme.as_deref() {
-            Some(id) => {
-                let name = self
-                    .installed_themes
-                    .iter()
-                    .find(|t| t.theme.id == id)
-                    .map(|t| t.theme.name.clone())
-                    .unwrap_or_else(|| id.to_string());
-                crate::ui_format!("Active CSS theme: {name}", "Текущая CSS-тема: {name}")
-            }
-            None => "Install community CSS themes or drop your own .css files in the themes folder.".to_string(),
+        let description = match &self.local_theme {
+            Some(theme) => crate::ui_format!("Active CSS theme: {}", "Текущая CSS-тема: {}", theme.name),
+            None => "Use the system appearance or choose a preset.".to_string(),
         };
         self.motion_card(cx)
-            .child(self.motion.row(settings_row(IconName::SunMoon, "Theme", "Use the system appearance or choose a preset.", cx)))
+            .child(self.motion.row(settings_row(IconName::SunMoon, "Theme", description, cx)))
             .child(self.motion.row(themes))
-            .child(self.motion.decoration(settings_divider(cx)))
-            .child(self.motion.row(
-                settings_row(IconName::Palette, "Custom CSS themes", custom_subtitle, cx)
-                    .child(
-                        Button::new("open-theme-marketplace")
-                            .compact()
-                            .label(crate::i18n::text("Browse themes"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.marketplace_tab = plugins_page::MarketplaceTab::Themes;
-                                this.plugin_open = None;
-                                this.set_page(Page::Plugins, cx);
-                                this.refresh_marketplace(cx);
-                            })),
-                    )),
-            )
-            .when(self.settings.custom_theme.is_some() || self.settings.theme != ThemeChoice::Monochrome, |card| card
             .child(self.motion.decoration(settings_divider(cx)))
             .child(self.motion.row(
                 settings_row(
@@ -304,7 +279,7 @@ impl AppView {
                 )
                 .children(reset)),
             )
-            .child(self.motion.row(div().pl(px(ROW_INDENT)).child(accents))))
+            .child(self.motion.row(div().pl(px(ROW_INDENT)).child(accents)))
             .child(self.motion.decoration(settings_divider(cx)))
             .child(self.motion.row(self.render_effect_slider(
                 IconName::Droplets,
@@ -361,7 +336,7 @@ impl AppView {
                 "startup-switch",
                 IconName::Power,
                 "Launch on startup",
-                "Open OpenMouse automatically when you log in.",
+                "Open OpenMouse+ automatically when you log in.",
                 self.settings.launch_on_startup,
                 cx,
             )))
@@ -379,7 +354,7 @@ impl AppView {
                 "dock-switch",
                 IconName::AppWindow,
                 "Show icon in Dock",
-                "Keep OpenMouse in the Dock. Turn off to run from the menu bar only.",
+                "Keep OpenMouse+ in the Dock. Turn off to run from the menu bar only.",
                 self.settings.show_in_dock,
                 cx,
             ))
@@ -432,13 +407,13 @@ impl AppView {
             let selected = crate::tray::TrayBatteryTheme::ALL
                 .iter()
                 .position(|t| *t == self.settings.tray_battery_theme);
-            let themes = RadioGroup::horizontal("tray-battery-theme")
+            let themes = RadioGroup::horizontal("tray-battery-theme").flex_wrap()
                 .children(crate::tray::TrayBatteryTheme::ALL.into_iter().map(|theme| {
                     let active = theme == self.settings.tray_battery_theme;
                     Radio::new(theme.as_str())
                         .label(ui_text(theme.label()))
                         .flex_1()
-                        .min_w(rems(7.))
+                        .min_w(rems(9.))
                         .p_3()
                         .border_1()
                         .rounded(cx.theme().radius)

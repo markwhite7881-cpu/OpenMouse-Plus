@@ -16,13 +16,12 @@ pub use russian as is_russian;
 
 fn fixed(source: &str) -> Option<&'static str> {
     match source {
-        "First Windows release of OpenMouse Studio, based on OpenMouse Desktop 1.4.0." => Some("Первая Windows-версия OpenMouse Studio на основе OpenMouse Desktop 1.4.0."),
-        "Russian interface and a monochrome theme with white accents." => Some("Русский интерфейс и монохромная тема с белыми акцентами."),
+        "First Windows release of OpenMouse+, based on OpenMouse Desktop 1.4.0." => Some("Первая Windows-версия OpenMouse+ на основе OpenMouse Desktop 1.4.0."),
+        "Russian and English interfaces for the app, installer and device editors." => Some("Русский и английский языки в приложении, установщике и редакторах устройств."),
         "Automatic DPI matching from a reference game and local MADLIONS MAD60 HE configuration." => Some("Автоподбор DPI по эталонной игре и локальный редактор MADLIONS MAD60 HE."),
         "Installed game detection, device catalog and USB connection recovery." => Some("Поиск установленных игр, каталог устройств и восстановление USB-соединений."),
         "Language" => Some("Язык"),
         "Interface language" => Some("Язык интерфейса"),
-        "White accents" => Some("Белые акценты"),
         "Monochrome" => Some("Монохромная"),
         "Device catalog" => Some("Каталог устройств"),
         "Connected hardware and drivers" => Some("Подключённые устройства и драйверы"),

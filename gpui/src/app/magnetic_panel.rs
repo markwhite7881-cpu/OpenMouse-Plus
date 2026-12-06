@@ -229,7 +229,7 @@ impl AppView {
                     .justify_center()
                     .px_0(),
             );
-            let colour = crate::theme::diagnostic_color(rgb(zone(value - range.min)).into());
+            let colour = rgb(zone(value - range.min)).into();
             marks = marks.child(
                 div()
                     .flex_1()

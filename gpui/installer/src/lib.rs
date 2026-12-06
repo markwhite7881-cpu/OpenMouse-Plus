@@ -14,7 +14,7 @@ pub const UNINSTALL_ARG: &str = "--uninstall";
 
 /// Passed by the running app's in-app updater: installs silently over the
 /// existing copy (waiting for / closing the running app if needed) and
-/// relaunches OpenMouse Studio.
+/// relaunches OpenMouse+.
 pub const UPDATE_ARG: &str = "--update";
 
 /// One step of the install, reported back to the UI as it runs.
@@ -46,7 +46,7 @@ pub fn install(desktop_shortcut: bool, mut report: impl FnMut(StepUpdate)) -> Re
     )?;
 
     step(
-        text("Installing OpenMouse Studio", "Устанавливаем OpenMouse Studio"),
+        text("Installing OpenMouse+", "Устанавливаем OpenMouse+"),
         payload::app_exe()
             .and_then(|bytes| write_with_retry(&paths::app_exe_path(), &bytes))
             .and_then(|()| payload::app_pdb())
@@ -102,7 +102,7 @@ pub fn delete_data() -> Result<(), String> {
     if failed.is_empty() {
         Ok(())
     } else {
-        Err(format!("{} {}", text("Studio was removed, but some downloads could not be removed.", "Studio удалена. Не удалось очистить некоторые загрузки."), failed.join(", ")))
+        Err(format!("{} {}", text("OpenMouse+ was removed, but some downloads could not be removed.", "OpenMouse+ удалена. Не удалось очистить некоторые загрузки."), failed.join(", ")))
     }
 }
 
@@ -113,7 +113,7 @@ pub fn delete_data() -> Result<(), String> {
 pub fn spawn_self_delete(install_dir: &std::path::Path) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    if !install_dir.is_absolute() || !install_dir.file_name().is_some_and(|name| name.eq_ignore_ascii_case(paths::APP_DISPLAY_NAME)) {
+    if !install_dir.is_absolute() || !paths::is_install_folder(install_dir) {
         return;
     }
     // Delete the uninstaller once Windows releases the executable. A
@@ -188,7 +188,7 @@ fn stop_running_app() {
     let _ = std::process::Command::new("powershell.exe")
         .env("OPENMOUSE_STUDIO_EXECUTABLE", paths::app_exe_path())
         .args(["-NoProfile", "-NonInteractive", "-Command",
-            r#"Get-Process -Name 'OpenMouse Studio' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $env:OPENMOUSE_STUDIO_EXECUTABLE } | Stop-Process -Force"#])
+            r#"Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($env:OPENMOUSE_STUDIO_EXECUTABLE)) -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $env:OPENMOUSE_STUDIO_EXECUTABLE } | Stop-Process -Force"#])
         .creation_flags(CREATE_NO_WINDOW)
         .status();
 }

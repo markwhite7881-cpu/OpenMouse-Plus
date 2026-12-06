@@ -79,7 +79,7 @@ fn link_row(
                 .flex_1()
                 .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(fg).truncate().child(ui_text(title)))
                 .children(
-                    subtitle.map(|s| div().text_xs().text_color(muted).truncate().child(ui_text(s))),
+                    subtitle.map(|s| div().text_xs().text_color(muted).child(ui_text(s))),
                 ),
         );
     match url.filter(|u| !u.is_empty()) {
@@ -194,7 +194,7 @@ impl AppView {
                                             .text_size(px(28.))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(fg)
-                                            .child("OpenMouse Studio"),
+                                            .child("OpenMouse+"),
                                     )
                                     .child(
                                         div().font_family(cx.theme().mono_font_family.clone())
@@ -213,7 +213,7 @@ impl AppView {
 
         // 2. Sponsors section - logo tiles matching openmouse.app, plus a subtle header link.
         let sponsor_url = credits.links.sponsor.clone();
-        let sponsors_header = h_flex()
+        let sponsors_header = h_flex().flex_wrap()
             .justify_between()
             .items_center()
             .gap_3()
@@ -238,7 +238,7 @@ impl AppView {
             let logo = sponsor.logo.as_deref().and_then(sponsor_logo);
             // The bundled artwork uses white lettering, including in the light appearance.
             let brand_surface = if logo.is_some() {
-                rgb(if crate::theme::monochrome_active() { 0x222222 } else { 0x202227 }).into()
+                rgb(0x202227).into()
             } else { cx.theme().background };
             let tile_content: AnyElement = match logo {
                 Some((logo, w, h)) => img(logo)
@@ -335,7 +335,7 @@ impl AppView {
         let mut stack_card = panel(cx).gap_3().child(section_header(
             IconName::Blocks,
             "Built with",
-            "Open-source libraries and protocols powering OpenMouse Desktop.",
+            "Open-source libraries and protocols powering OpenMouse+.",
             cx,
         ));
         let mut stack_grid = div().flex().flex_row().flex_wrap().gap_2();
@@ -352,7 +352,7 @@ impl AppView {
         }
         let license_url = credits.links.license.clone();
         stack_card = stack_card.child(stack_grid).child(
-            h_flex()
+            h_flex().flex_wrap().gap_2()
                 .justify_between()
                 .items_center()
                 .pt_2()

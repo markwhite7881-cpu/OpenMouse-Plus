@@ -1,8 +1,12 @@
-name: OpenMouse Studio Windows release
+name: OpenMouse+ Windows release
 
 on:
   workflow_dispatch:
     inputs:
+      build_only:
+        description: "Build and verify the Windows release files without publishing"
+        type: boolean
+        default: false
       tag:
         description: "Tag to release, e.g. v1.0.0 (created from the selected branch if it does not exist)"
         required: true
@@ -15,6 +19,7 @@ permissions:
 
 jobs:
   build-windows:
+    if: github.event_name != 'push' || github.event.created
     runs-on: windows-latest
     env:
       TAG: ${{ github.event.inputs.tag || github.ref_name }}
@@ -96,6 +101,7 @@ jobs:
           if-no-files-found: error
 
   publish:
+    if: ${{ !inputs.build_only }}
     needs: build-windows
     runs-on: ubuntu-latest
     permissions:
@@ -133,7 +139,7 @@ jobs:
           gh release create "$TAG" \
             release/OpenMouseStudioSetup.exe \
             release/latest.json \
-            --title "OpenMouse Studio $TAG" \
+            --title "OpenMouse+ $TAG" \
             --notes-file release/notes.md \
             --target "$GITHUB_SHA" \
             --latest

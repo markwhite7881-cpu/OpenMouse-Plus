@@ -88,9 +88,6 @@ struct StoredSettings {
     /// Optional installed CSS theme id (`<config_dir>/openmouse/themes/<id>.css`).
     #[serde(default)]
     custom_theme: Option<String>,
-    /// Signed-in Discord Marketplace session for publishing themes/plugins.
-    #[serde(default)]
-    marketplace_session: Option<crate::marketplace::MarketplaceSession>,
     /// User-picked accent as [r, g, b]; `None` follows the theme's own accent.
     #[serde(default)]
     accent: Option<[u8; 3]>,
@@ -203,7 +200,6 @@ impl Default for StoredSettings {
             dynamic_hex: None,
             theme: default_theme(),
             custom_theme: None,
-            marketplace_session: None,
             accent: None,
             window_opacity: default_opacity(),
             panel_blur: 0.0,
@@ -256,8 +252,6 @@ pub struct Settings {
     pub theme: ThemeChoice,
     /// Active installed CSS theme id, if any (`None` uses `theme`).
     pub custom_theme: Option<String>,
-    /// Signed-in Discord Marketplace session.
-    pub marketplace_session: Option<crate::marketplace::MarketplaceSession>,
     /// User-picked accent; `None` follows the active theme's own accent.
     pub accent: Option<(u8, u8, u8)>,
     pub window_opacity: f32,
@@ -295,7 +289,6 @@ impl Default for Settings {
 fn theme_from_str(s: &str) -> ThemeChoice {
     match s {
         "system" => ThemeChoice::System,
-        "monochrome" => ThemeChoice::Monochrome,
         "oled" => ThemeChoice::Oled,
         "light" => ThemeChoice::Light,
         "dynamic" => ThemeChoice::Dynamic,
@@ -308,7 +301,6 @@ fn theme_to_str(choice: ThemeChoice) -> &'static str {
         ThemeChoice::System => "system",
         ThemeChoice::Dark => "dark",
         ThemeChoice::Oled => "oled",
-        ThemeChoice::Monochrome => "monochrome",
         ThemeChoice::Light => "light",
         ThemeChoice::Dynamic => "dynamic",
     }
@@ -361,7 +353,6 @@ impl Settings {
             overlay_corner: OverlayCorner::parse(&stored.overlay_corner),
             theme: theme_from_str(&stored.theme),
             custom_theme: stored.custom_theme,
-            marketplace_session: stored.marketplace_session,
             accent: stored.accent.map(|[r, g, b]| (r, g, b)),
             window_opacity: stored.window_opacity.clamp(MIN_OPACITY, 100.0),
             panel_blur: stored.panel_blur.clamp(0.0, MAX_BLUR),
@@ -420,7 +411,6 @@ impl Settings {
             overlay_corner: self.overlay_corner.as_str().to_string(),
             theme: theme_to_str(self.theme).to_string(),
             custom_theme: self.custom_theme.clone(),
-            marketplace_session: self.marketplace_session.clone(),
             accent: self.accent.map(|(r, g, b)| [r, g, b]),
             window_opacity: self.window_opacity,
             panel_blur: self.panel_blur,
@@ -448,6 +438,22 @@ impl Settings {
             language: self.language.clone(),
         };
         write_atomic(path, &serde_json::to_string_pretty(&stored)?)
+    }
+}
+
+#[cfg(test)]
+mod theme_tests {
+    use super::*;
+
+    #[test]
+    fn retired_monochrome_preset_loads_as_dark_and_preserves_preferences() {
+        let stored = serde_json::from_str(r#"{"theme":"monochrome","language":"en","accent":[10,20,30],"obs_overlay":true}"#).unwrap();
+        let settings = Settings::from_stored(stored);
+        assert_eq!(settings.theme, ThemeChoice::Dark);
+        assert_eq!(theme_to_str(settings.theme), "dark");
+        assert_eq!(settings.language, "en");
+        assert_eq!(settings.accent, Some((10, 20, 30)));
+        assert!(settings.obs_overlay);
     }
 }
 

@@ -83,7 +83,7 @@ fn section_intro(title: &'static str, caption: impl Into<SharedString>, cx: &App
 }
 
 pub(super) fn games_with_profiles_label(count: usize) -> String {
-    if count == 1 { "1 game with a profile".into() } else { crate::ui_format!("{count} games with profiles", "Игр с профилями: {count}") }
+    if count == 1 { crate::i18n::tr("1 game with a profile") } else { crate::ui_format!("{count} games with profiles", "Игр с профилями: {count}") }
 }
 
 impl AppView {
@@ -168,7 +168,7 @@ impl AppView {
             );
         } else {
             local = local.child(
-                h_flex().flex_wrap().gap(px(POSTER_GAP))
+                h_flex().flex_wrap().items_stretch().gap(px(POSTER_GAP))
                     .children(installed.iter().map(|game| self.motion.row(self.game_poster(game, poster_width, cx)))),
             );
         }
@@ -218,7 +218,7 @@ impl AppView {
             .child(game_artwork(game, art_width, (art_width * 1.35).min(235.), cx))
             .child(
                 div().min_w_0().px_1p5().py_1p5().flex().flex_col().gap_0p5()
-                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).truncate().child(game.name.clone()))
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(game.name.clone()))
                     .child(
                         h_flex().gap_1p5()
                             .when(game.running, |row| row.child(div().size(px(6.)).rounded_full().bg(cx.theme().success)))
@@ -243,7 +243,7 @@ impl AppView {
             .child(game_artwork(game, 38., 48., cx))
             .child(
                 div().min_w_0().flex_1().flex().flex_col().gap_0p5()
-                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(game.name.clone()))
+                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(game.name.clone()))
                     .child(div().text_xs().text_color(muted).child(ui_text(status))),
             )
             .child(Icon::new(IconName::ChevronRight).size(px(15.)).text_color(muted))

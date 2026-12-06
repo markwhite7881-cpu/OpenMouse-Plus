@@ -365,7 +365,7 @@ pub fn scan(supported: &SupportedDeviceMap) -> UsbTopology {
 /// routing, mouse placement grades, and power settings for support sharing.
 pub fn format_report(topo: &UsbTopology, advice: &TopologyAdvice) -> String {
     let mut lines = Vec::new();
-    lines.push(crate::i18n::tr("**OpenMouse USB Routing Report**"));
+    lines.push(crate::i18n::tr("**OpenMouse+ USB Routing Report**"));
     if let Some(cpu) = &topo.cpu_name {
         lines.push(format!("- **{}**: {cpu}", crate::i18n::text("CPU")));
     }

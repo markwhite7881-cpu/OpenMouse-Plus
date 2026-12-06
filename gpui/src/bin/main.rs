@@ -244,7 +244,6 @@ fn open_main_window(
     openmouse_gpui::theme::seed_dynamic_cache(None, stored.dynamic_hex);
     let wallpaper = openmouse_gpui::theme::cached_dynamic_accent();
     let theme = stored.theme;
-    let vibrancy = stored.dynamic_vibrancy;
     let existing_view = existing_view.cloned();
     let (handle, view) = open_window(options, cx, |window, cx| {
         if let Some(view) = existing_view {
@@ -260,31 +259,13 @@ fn open_main_window(
     // inside the build closure runs mid-construction and poisoned first
     // render (missing titlebar, voided components).
     openmouse_gpui::native_window::set_window_opacity(1.0);
-    // `apply_choice` refreshes every window itself; the view's
-    // `settings` already carries the same choice/vibrancy.
-    let custom_theme = stored
-        .custom_theme
-        .as_deref()
-        .and_then(openmouse_gpui::marketplace::load_installed_theme);
     let _ = cx.update_window(handle, |_, window, cx| {
-        window.set_window_title("OpenMouse Studio");
+        window.set_window_title("OpenMouse+");
         window.set_background_appearance(openmouse_gpui::native_window::backdrop(
             stored.panel_blur,
             stored.window_opacity,
         ));
-        if let Some(css) = &custom_theme {
-            openmouse_gpui::theme::apply_custom_theme(css, stored.window_opacity / 100.0, Some(window), cx);
-        } else {
-            openmouse_gpui::theme::apply_choice(
-                theme,
-                wallpaper,
-                vibrancy,
-                stored.window_opacity / 100.0,
-                stored.accent,
-                Some(window),
-                cx,
-            );
-        }
+        view.update(cx, |app, cx| app.repaint_theme(Some(window), cx));
     });
 
     #[cfg(target_os = "linux")]

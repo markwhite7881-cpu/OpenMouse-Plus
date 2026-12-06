@@ -74,10 +74,10 @@ const COL_DEV_W: f32 = 0.43;
 const COL_HUB_CHILD_LEFT: f32 = 0.61;
 const COL_HUB_CHILD_W: f32 = 0.38;
 
-const ROW_H: f32 = 50.0;
+const ROW_H: f32 = 56.0;
 const ROW_GAP: f32 = 10.0;
 const CTRL_BLOCK_GAP: f32 = 28.0;
-const CTRL_NODE_H: f32 = 76.0;
+const CTRL_NODE_H: f32 = 92.0;
 const CPU_NODE_H: f32 = 94.0;
 const MAP_PAD_Y: f32 = 18.0;
 
@@ -253,10 +253,10 @@ impl AppView {
         accent: Hsla,
         muted: Hsla,
     ) -> MapLayout {
-        let green = crate::theme::diagnostic_color(hsla(142.0 / 360.0, 0.72, 0.45, 1.0));
-        let amber = crate::theme::diagnostic_color(hsla(38.0 / 360.0, 0.92, 0.50, 1.0));
-        let red = crate::theme::diagnostic_color(hsla(0.0, 0.80, 0.56, 1.0));
-        let blue = crate::theme::diagnostic_color(hsla(212.0 / 360.0, 0.82, 0.58, 1.0));
+        let green = hsla(142.0 / 360.0, 0.72, 0.45, 1.0);
+        let amber = hsla(38.0 / 360.0, 0.92, 0.50, 1.0);
+        let red = hsla(0.0, 0.80, 0.56, 1.0);
+        let blue = hsla(212.0 / 360.0, 0.82, 0.58, 1.0);
 
         let mouse_grade_by_id: HashMap<(u16, u16), PlacementGrade> = advice
             .mice
@@ -768,9 +768,9 @@ impl AppView {
         let accent = cx.theme().primary;
         let border = cx.theme().border;
         let card_bg = cx.theme().group_box;
-        let green = crate::theme::diagnostic_color(hsla(142.0 / 360.0, 0.72, 0.45, 1.0));
-        let blue = crate::theme::diagnostic_color(hsla(212.0 / 360.0, 0.82, 0.58, 1.0));
-        let red = crate::theme::diagnostic_color(hsla(0.0, 0.80, 0.56, 1.0));
+        let green = hsla(142.0 / 360.0, 0.72, 0.45, 1.0);
+        let blue = hsla(212.0 / 360.0, 0.82, 0.58, 1.0);
+        let red = hsla(0.0, 0.80, 0.56, 1.0);
 
         let layout = self.build_map_layout(topo, advice, accent, muted);
         let map_h = layout.total_height;
@@ -1017,8 +1017,7 @@ impl AppView {
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(fg)
-                    .overflow_hidden()
-                    .whitespace_nowrap()
+                    .truncate()
                     .child(cpu_label),
             )
             .child(div().text_xs().text_color(muted).child(crate::i18n::text("PCIe Root")));
@@ -1060,40 +1059,33 @@ impl AppView {
                         cx.notify();
                     }))
                     .child(
-                        h_flex()
-                            .justify_between()
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(c_color)
-                                    .child(ui_text(cnode.routing.label())),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_family(cx.theme().mono_font_family.clone())
-                                    .text_color(muted)
-                                    .child(cnode.vid_did.clone()),
-                            ),
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c_color)
+                            .truncate()
+                            .child(ui_text(cnode.routing.label())),
                     )
                     .child(
                         div()
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(fg)
-                            .overflow_hidden()
-                            .whitespace_nowrap()
+                            .truncate()
                             .child(cnode.name.clone()),
                     )
                     .child(
                         div()
                             .text_xs()
+                            .font_family(cx.theme().mono_font_family.clone())
                             .text_color(muted)
-                            .overflow_hidden()
-                            .whitespace_nowrap()
+                            .child(cnode.vid_did.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .truncate()
                             .child(format!("{} · {}", cnode.stats_line, crate::i18n::text(cnode.load.label()))),
                     ),
             );
@@ -1146,10 +1138,9 @@ impl AppView {
                         Hsla { a: 0.86, ..card_bg }
                     })
                     .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
+                    .flex_col()
+                    .justify_center()
+                    .gap_0p5()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.usb_map.selected = match &this.usb_map.selected {
                             Some(SelectedNode::Device { controller_id, port_key })
@@ -1169,7 +1160,6 @@ impl AppView {
                             .items_center()
                             .gap_2p5()
                             .min_w_0()
-                            .flex_1()
                             .child(
                                 div()
                                     .flex_none()
@@ -1185,38 +1175,25 @@ impl AppView {
                             )
                             .child(
                                 div()
-                                    .flex()
-                                    .flex_col()
                                     .min_w_0()
                                     .flex_1()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .font_weight(if dnode.is_mouse {
-                                                FontWeight::SEMIBOLD
-                                            } else {
-                                                FontWeight::MEDIUM
-                                            })
-                                            .text_color(if dnode.is_empty { muted } else { fg })
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
-                                            .child(if dnode.is_empty { crate::i18n::tr(&dnode.title) } else { dnode.title.clone() }),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(muted)
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
-                                            .child(ui_text(dnode.subtitle.clone())),
-                                    ),
+                                    .text_xs()
+                                    .font_weight(if dnode.is_mouse { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                                    .text_color(if dnode.is_empty { muted } else { fg })
+                                    .truncate()
+                                    .child(if dnode.is_empty { crate::i18n::tr(&dnode.title) } else { dnode.title.clone() }),
                             ),
                     )
-                    .children(
-                        dnode
-                            .badge
-                            .as_ref()
-                            .map(|(text, col)| accent_badge(text.clone(), *col, fg)),
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                div().flex_1().min_w_0().text_xs().text_color(muted)
+                                    .truncate().child(ui_text(dnode.subtitle.clone())),
+                            )
+                            .children(dnode.badge.as_ref().map(|(text, col)| {
+                                accent_badge(text.clone(), *col, fg).flex_none()
+                            })),
                     ),
             );
         }
@@ -1434,8 +1411,8 @@ impl AppView {
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
         let border = cx.theme().border;
-        let green = crate::theme::diagnostic_color(hsla(142.0 / 360.0, 0.72, 0.45, 1.0));
-        let amber = crate::theme::diagnostic_color(hsla(38.0 / 360.0, 0.92, 0.50, 1.0));
+        let green = hsla(142.0 / 360.0, 0.72, 0.45, 1.0);
+        let amber = hsla(38.0 / 360.0, 0.92, 0.50, 1.0);
 
         let mut card = panel(cx).child(
             div()
@@ -1537,10 +1514,10 @@ impl AppView {
         let accent = cx.theme().primary;
 
         let grade_color = match m.grade {
-            PlacementGrade::Optimal => crate::theme::diagnostic_color(hsla(142.0 / 360.0, 0.72, 0.45, 1.0)),
+            PlacementGrade::Optimal => hsla(142.0 / 360.0, 0.72, 0.45, 1.0),
             PlacementGrade::Good => accent,
-            PlacementGrade::Suboptimal => crate::theme::diagnostic_color(hsla(38.0 / 360.0, 0.92, 0.50, 1.0)),
-            PlacementGrade::Warning => crate::theme::diagnostic_color(hsla(0.0, 0.80, 0.56, 1.0)),
+            PlacementGrade::Suboptimal => hsla(38.0 / 360.0, 0.92, 0.50, 1.0),
+            PlacementGrade::Warning => hsla(0.0, 0.80, 0.56, 1.0),
         };
 
         let poll_str = match (m.polling_rate_hz, m.polling_interval_us) {
@@ -1611,11 +1588,11 @@ impl AppView {
         let muted = cx.theme().muted_foreground;
         let border = cx.theme().border;
         let accent = cx.theme().primary;
-        let green = crate::theme::diagnostic_color(hsla(142.0 / 360.0, 0.72, 0.45, 1.0));
-        let amber = crate::theme::diagnostic_color(hsla(38.0 / 360.0, 0.92, 0.50, 1.0));
-        let red = crate::theme::diagnostic_color(hsla(0.0, 0.80, 0.56, 1.0));
+        let green = hsla(142.0 / 360.0, 0.72, 0.45, 1.0);
+        let amber = hsla(38.0 / 360.0, 0.92, 0.50, 1.0);
+        let red = hsla(0.0, 0.80, 0.56, 1.0);
 
-        let mut grid = div().flex().flex_row().flex_wrap().gap_3();
+        let mut grid = h_flex().w_full().items_stretch().flex_wrap().gap_3();
         for item in items {
             let badge_col = match item.badge.as_str() {
                 "Best" => green,
@@ -1623,35 +1600,36 @@ impl AppView {
                 "Avoid for mice" => red,
                 _ => amber,
             };
-            grid = grid.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .flex_1()
-                    .min_w(px(220.))
-                    .p_3()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(Hsla { a: 0.35, ..border })
-                    .bg(Hsla { a: 0.025, ..fg })
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(fg)
-                                    .child(ui_text(item.heading.clone())),
-                            )
-                            .child(accent_badge(item.badge.clone(), badge_col, fg)),
-                    )
-                    .child(div().text_xs().text_color(muted).child(ui_text(item.summary.clone()))),
-            );
+            let card = div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .flex_1()
+                .flex_basis(rems(24.))
+                .min_w_0()
+                .max_w_full()
+                .p_3()
+                .rounded_lg()
+                .border_1()
+                .border_color(Hsla { a: 0.35, ..border })
+                .bg(Hsla { a: 0.025, ..fg })
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(fg)
+                        .child(ui_text(item.heading.clone())),
+                )
+                .child(accent_badge(item.badge.clone(), badge_col, fg).self_start())
+                .child(div().text_xs().text_color(muted).child(ui_text(item.summary.clone())));
+            #[cfg(all(windows, test))]
+            let card = super::visual_tests::usb::track_card(card, item.heading.clone());
+            grid = grid.child(card);
         }
+        #[cfg(all(windows, test))]
+        let grid = grid.on_children_prepainted(|cards, _, _| {
+            super::visual_tests::usb::CARD_BOUNDS.replace(cards);
+        });
 
         panel(cx)
             .child(

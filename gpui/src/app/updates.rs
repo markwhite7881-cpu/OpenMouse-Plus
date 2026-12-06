@@ -211,7 +211,7 @@ impl AppView {
         if should_toast {
             self.settings.last_notified_update_version = Some(info.version.clone());
             self.settings.save();
-            self.show_toast(crate::ui_format!("OpenMouse Studio v{} is available - see Updates.", "Доступна версия OpenMouse Studio {}. Подробности в разделе «Обновления».", info.version), false, cx);
+            self.show_toast(crate::ui_format!("OpenMouse+ v{} is available - see Updates.", "Доступна версия OpenMouse+ {}. Подробности в разделе «Обновления».", info.version), false, cx);
         }
         cx.notify();
     }
@@ -347,7 +347,7 @@ impl AppView {
                 UpdateState::Idle => None,
             };
 
-            let mut buttons = h_flex().gap_2().items_center().flex_none();
+            let mut buttons = h_flex().gap_2().items_center().flex_wrap().max_w_full();
             if has_asset {
                 let label = match &state {
                     UpdateState::Failed(_) => "Retry",
@@ -385,6 +385,7 @@ impl AppView {
                 .border_color(colors.border)
                 .child(
                     h_flex()
+                        .flex_wrap()
                         .gap_3()
                         .items_center()
                         .justify_between()
@@ -393,8 +394,10 @@ impl AppView {
                                 .flex()
                                 .flex_col()
                                 .gap_1()
-                                .flex_1()
+                                .flex_grow(1.)
+                                .flex_basis(px(230.))
                                 .min_w_0()
+                                .max_w_full()
                                 .child(
                                     h_flex()
                                         .gap_2()

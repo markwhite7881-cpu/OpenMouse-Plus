@@ -42,7 +42,7 @@ impl Render for OverlayView {
                 }
                 OverlayKind::Battery { device, percent } => {
                     let critical = *percent <= 15;
-                    let accent = crate::theme::diagnostic_color(rgb(if critical { 0xef4444 } else { 0xf59e0b }).into());
+                    let accent = rgb(if critical { 0xef4444 } else { 0xf59e0b }).into();
                     let heading = if critical { "Critical battery" } else { "Low battery" };
                     let hint = if critical { "Plug in now" } else { "Plug in soon" };
                     (

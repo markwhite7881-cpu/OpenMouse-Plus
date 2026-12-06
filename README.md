@@ -1,12 +1,12 @@
-# OpenMouse Studio
+# OpenMouse+
 
-OpenMouse Studio — приложение для Windows x64 для настройки игровых мышей и клавиатур. В основе первого выпуска лежит [OpenMouse Desktop 1.4.0](https://github.com/OpenMouse-Project/Desktop/releases/tag/v1.4.0).
+OpenMouse+ — приложение для Windows x64 для настройки игровых мышей и клавиатур. В основе первого выпуска лежит [OpenMouse Desktop 1.4.0](https://github.com/OpenMouse-Project/Desktop/releases/tag/v1.4.0).
 
 [Скачать установщик для Windows](https://github.com/markwhite7881-cpu/OpenMouse-Studio/releases/latest/download/OpenMouseStudioSetup.exe) · [История выпусков](https://github.com/markwhite7881-cpu/OpenMouse-Studio/releases)
 
 ## Начало работы
 
-Запусти установщик и открой OpenMouse Studio. На экране обзора выбери подключённое устройство. В настройках можно переключить русский и английский языки и выбрать монохромную тему с белым акцентом.
+Запусти установщик и открой OpenMouse+. На экране обзора выбери подключённое устройство. В настройках можно переключить русский и английский языки и выбрать оформление приложения.
 
 - **Перенос чувствительности.** Выбери эталонную игру в профиле мыши и сохрани эталон. В режиме автоматического подбора Studio отслеживает новые игры и применяет подходящий DPI, когда удаётся надёжно измерить поворот камеры. Для Deadlock и CS2 доступны также сохранённые настройки Source 2.
 - **MADLIONS MAD60 HE.** При подключении по USB доступны четыре слоя раскладки, Rapid Trigger, макросы, подсветка, локальные профили, калибровка и обмен файлами FGG HUB. Поддерживаемая ревизия — MAD60 Limit `373B:105D`, прошивка 1.06. [Подробности и проверка на устройстве](docs/mad60-he.md).
@@ -27,4 +27,4 @@ cargo build --locked --release --manifest-path gpui/installer/Cargo.toml
 
 ## Авторы и лицензия
 
-OpenMouse Studio основан на разработках [OpenMouse Project](https://github.com/OpenMouse-Project/Desktop), [протоколе мышей](https://github.com/OpenMouse-Project/mouse-protocol) и [протоколе клавиатур](https://github.com/OpenMouse-Project/keyboard-protocol). Код распространяется на условиях [GNU AGPL-3.0-or-later](LICENSE).
+OpenMouse+ основан на разработках [OpenMouse Project](https://github.com/OpenMouse-Project/Desktop), [протоколе мышей](https://github.com/OpenMouse-Project/mouse-protocol) и [протоколе клавиатур](https://github.com/OpenMouse-Project/keyboard-protocol). Код распространяется на условиях [GNU AGPL-3.0-or-later](LICENSE).

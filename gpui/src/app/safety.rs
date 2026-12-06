@@ -411,7 +411,7 @@ impl AppView {
         let active = confirm.then.is_some();
         // Keep both buttons' original geometry and colours through dismissal.
         // A dismissed action has no handler or keyboard tab stop.
-        let buttons = h_flex().gap_2().justify_end()
+        let buttons = h_flex().flex_wrap().gap_2().justify_end()
             .child(Button::new("confirm-cancel")
                 .ghost().label(crate::i18n::text("Cancel")).tab_stop(active)
                 .when(active, |button| button.on_click(cx.listener(|this, _, _, cx| this.answer_confirm(false, cx)))))

@@ -4,7 +4,7 @@ use super::*;
 use std::time::Instant;
 
 use super::motion_rows::Rows;
-use super::plugins_page::{MarketplaceTab, Plugin};
+use super::plugins_page::Plugin;
 use super::route_motion::{ease_out, Pose, Turn};
 
 #[derive(Clone, PartialEq, Eq)]
@@ -13,7 +13,6 @@ pub(super) enum Detail {
     Device(String),
     Profile(String),
     Plugin(Plugin),
-    Studio,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -22,7 +21,6 @@ pub(super) struct Route {
     pub(super) detail: Detail,
     tab: Option<DeviceTab>,
     keyboard: bool,
-    pub(super) market: MarketplaceTab,
 }
 
 impl Route {
@@ -30,7 +28,6 @@ impl Route {
         let detail = match view.page {
             Page::Overview => view.devices.open.clone().map(Detail::Device),
             Page::Games => view.profile_editor.clone().map(Detail::Profile),
-            Page::Plugins if view.theme_studio.is_some() => Some(Detail::Studio),
             Page::Plugins => view.plugin_open.map(Detail::Plugin),
             _ => None,
         }
@@ -42,17 +39,11 @@ impl Route {
                 .tiles
                 .get(view.devices.selected)
                 .is_some_and(|t| t.keyboard);
-        let market = if view.page == Page::Plugins {
-            view.marketplace_tab
-        } else {
-            MarketplaceTab::Plugins
-        };
         Self {
             page: view.page,
             detail,
             tab: has_tabs.then_some(view.devices.tab),
             keyboard,
-            market,
         }
     }
 
@@ -65,13 +56,11 @@ impl Route {
             (Turn::Page, order(self.page) >= order(old.page))
         } else if self.detail != old.detail {
             (Turn::Stage, !matches!(self.detail, Detail::Root))
-        } else if self.tab != old.tab {
+        } else {
             (
                 Turn::Tab,
                 tab_index(self.tab(), self.keyboard) >= tab_index(old.tab(), old.keyboard),
             )
-        } else {
-            (Turn::Tab, self.market == MarketplaceTab::Themes)
         };
         (turn, if forward { 1. } else { -1. })
     }
@@ -114,7 +103,6 @@ pub(super) struct ShellMotion {
     pub(super) rail: super::sidebar_motion::RailMotion,
     rows: Option<Rows>,
     stationary: std::cell::Cell<bool>,
-    pub(super) departing_studio: Option<super::theme_studio::ThemeStudio>,
 }
 
 pub(super) struct Frame {
@@ -167,13 +155,6 @@ impl ShellMotion {
             reduced || !window.is_visible(),
             window.last_input_was_keyboard(),
         );
-        if !frame
-            .outgoing
-            .as_ref()
-            .is_some_and(|(old, _)| matches!(old.detail, Detail::Studio))
-        {
-            self.departing_studio = None;
-        }
         if self.rows.is_some() {
             window.request_animation_frame();
         }
@@ -284,7 +265,6 @@ mod route_tests {
             detail: Detail::Root,
             tab: None,
             keyboard: false,
-            market: MarketplaceTab::Plugins,
         }
     }
 

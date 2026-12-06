@@ -127,12 +127,12 @@ fn request_latest() -> Result<UpdateInfo, String> {
 fn parse_studio_manifest(bytes: &[u8]) -> Result<UpdateInfo, String> {
     let info: UpdateInfo = serde_json::from_slice(bytes).map_err(|e| format!("unreadable latest.json: {e}"))?;
     if info.version.split('.').count() != 3 || !info.version.split('.').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()) && part.parse::<u32>().is_ok()) {
-        return Err("Invalid Studio release version.".into());
+        return Err("Invalid OpenMouse+ release version.".into());
     }
     if let Some(asset) = info.platforms.get("windows-x86_64") {
         let expected = format!("https://github.com/markwhite7881-cpu/OpenMouse-Studio/releases/download/v{}/OpenMouseStudioSetup.exe", info.version);
         if asset.url != expected || asset.sha256.len() != 64 || !asset.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err("Invalid Studio Windows installer metadata.".into());
+            return Err("Invalid OpenMouse+ Windows installer metadata.".into());
         }
     }
     Ok(info)

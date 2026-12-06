@@ -219,6 +219,19 @@ pub(super) struct KeyboardPanel {
 }
 
 impl KeyboardPanel {
+    #[cfg(all(test, windows))]
+    pub(super) fn set_layout_fixture(&mut self) {
+        self.board = Some(serde_json::from_value(json!({
+            "layer":0, "layers":3, "width":3,
+            "keys":[{"row":0,"col":0,"x":0,"y":0,"w":1,"label":"A","standardLabel":"A",
+                     "actuation":{"travel":1.5}}, {"col":1,"x":1,"w":1,"label":"S"}, {"col":2,"x":2,"w":1,"label":"D"}],
+            "categories":[{"name":"Navigation","keys":[{"code":41,"label":"Escape"}]}],
+            "layerNames":["Standard","Function","Multimedia"], "stored":true
+        })).unwrap());
+        self.lights = Some(Lights { palette: vec![[255, 255, 255]; 8], ..Default::default() });
+        self.selected.insert((0,0));
+    }
+
     fn stop_live(&mut self) {
         self.live_key = None;
         self.live_session = self.live_session.wrapping_add(1);
@@ -477,7 +490,9 @@ impl AppView {
             return div().text_xs().text_color(cx.theme().muted_foreground).child(crate::i18n::text("Changes are saved on the keyboard at once."));
         }
         h_flex()
-            .gap_3()
+            .flex_wrap()
+            .gap_x_3()
+            .gap_y_1()
             .items_center()
             .child(
                 Button::new(SharedString::from(format!("kb-save-{scope}")))
@@ -493,6 +508,8 @@ impl AppView {
             )
             .child(
                 div()
+                    .flex_1()
+                    .flex_basis(rems(12.))
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child(crate::i18n::text("Changes work at once. Saving keeps them after the keyboard is unplugged.")),
@@ -701,7 +718,7 @@ impl AppView {
                 cx.notify();
             }))
         };
-        let choose = h_flex()
+        let choose = h_flex().flex_wrap()
             .gap_1()
             .child(pick("kb-all", "All", Some(&[]), cx))
             .child(pick("kb-wasd", "WASD", Some(&["W", "A", "S", "D"]), cx))
@@ -722,6 +739,7 @@ impl AppView {
         let mut keys = panel(cx)
             .child(
                 h_flex()
+                    .flex_wrap().gap_2()
                     .justify_between()
                     .items_center()
                     .child(super::device_overview::card_title("Actuation and rapid trigger", cx))
@@ -759,12 +777,14 @@ impl AppView {
             }
             editor = editor.child(
                 h_flex()
+                    .flex_wrap()
                     .justify_between()
                     .items_center()
-                    .gap_4()
+                    .gap_x_4().gap_y_2()
                     .child(
                         div()
                             .flex()
+                            .flex_1().flex_basis(rems(12.)).min_w_0()
                             .flex_col()
                             .child(div().text_sm().text_color(fg).child(crate::i18n::text("Trigger")))
                             .child(div().text_xs().text_color(muted).child(crate::i18n::text("Off keeps one actuation point. The trigger modes move it with the key."))),
@@ -787,7 +807,7 @@ impl AppView {
                     cx.notify();
                 })
             };
-            let stepper = segmented(cx)
+            let stepper = segmented(cx).flex_none()
                 .items_center()
                 .child(step("−0.1", -0.1, cx))
                 .child(step("−0.01", -0.01, cx))
@@ -804,12 +824,14 @@ impl AppView {
                 .child(step("+0.1", 0.1, cx));
             editor = editor.child(super::device_page::divider(cx)).child(
                 h_flex()
+                    .flex_wrap()
                     .justify_between()
                     .items_center()
-                    .gap_4()
+                    .gap_x_4().gap_y_2()
                     .child(
                         div()
                             .flex()
+                            .flex_1().flex_basis(rems(12.)).min_w_0()
                             .flex_col()
                             .child(div().text_sm().text_color(fg).child(ui_text(name)))
                             .child(div().text_xs().text_color(muted).child(ui_text(hint))),
@@ -820,6 +842,7 @@ impl AppView {
         let changed = !self.keyboard.draft.is_empty();
         editor = editor.child(
             h_flex()
+                .flex_wrap()
                 .gap_2()
                 .justify_end()
                 .child(Button::new("kb-discard").compact().ghost().label(crate::i18n::text("Discard")).disabled(!changed).on_click(cx.listener(
@@ -864,6 +887,7 @@ impl AppView {
         let keys = panel(cx)
             .child(
                 h_flex()
+                    .flex_wrap().gap_2()
                     .justify_between()
                     .items_center()
                     .child(super::device_overview::card_title("Key assignments", cx))
@@ -905,6 +929,7 @@ impl AppView {
         let picker = panel(cx)
             .child(
                 h_flex()
+                    .flex_wrap().gap_2()
                     .justify_between()
                     .items_center()
                     .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(ui_text(if key.standard_label.is_empty() {
@@ -1150,7 +1175,7 @@ impl AppView {
         let effect = self.light_stepper("effect", lights.effect, 1, (0, 255), |l, v| l.effect = v, cx);
         let brightness = self.light_stepper("brightness", lights.brightness, 10, (0, 100), |l, v| l.brightness = v, cx);
         let speed = self.light_stepper("speed", lights.speed, 10, (0, 100), |l, v| l.speed = v, cx);
-        let mut colours = h_flex().gap_2();
+        let mut colours = h_flex().max_w_full().flex_wrap().gap_2();
         for (i, [r, g, b]) in lights.palette.iter().copied().enumerate() {
             let chosen = lights.colour == i as u32;
             colours = colours.child(

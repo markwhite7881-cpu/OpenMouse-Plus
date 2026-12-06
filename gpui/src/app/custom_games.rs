@@ -236,7 +236,7 @@ impl AppView {
                 .gap_2()
                 .items_center()
                 .min_w_0()
-                .child(div().text_size(px(24.)).font_weight(FontWeight::SEMIBOLD).text_color(fg).truncate().child(name))
+                .child(div().min_w_0().text_size(px(24.)).font_weight(FontWeight::SEMIBOLD).text_color(fg).child(name))
                 .child(
                     Button::new("custom-rename-open")
                         .ghost()
@@ -254,10 +254,10 @@ impl AppView {
                 .into_any_element();
         }
         div()
+            .min_w_0()
             .text_size(px(24.))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(fg)
-            .truncate()
             .child(name)
             .into_any_element()
     }

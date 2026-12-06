@@ -52,7 +52,6 @@ mod stage_panel;
 mod status_icons;
 mod supported_page;
 mod text_controls;
-mod theme_studio;
 mod transient;
 mod travel_panel;
 mod turnscale_panel;
@@ -100,7 +99,7 @@ impl Page {
             Page::Overview => "Overview",
             Page::UsbMap => "USB Routing",
             Page::Games => "Games",
-            Page::Plugins => "Marketplace",
+            Page::Plugins => "Plugins",
             Page::Supported => "Supported devices",
             Page::Settings => "Settings",
             Page::Updates => "Updates",
@@ -188,27 +187,10 @@ pub struct AppView {
     usb_map: usb_map_page::UsbMapState,
     conflicting_apps: Vec<crate::conflict_apps::ConflictingApp>,
     conflict_alert_dismissed: bool,
-    /// The plugin whose page is open on the Marketplace page; the tiles otherwise.
+    /// The open plugin detail page, if any.
     plugin_open: Option<plugins_page::Plugin>,
-    /// Active tab on the Marketplace page (Plugins / Themes).
-    marketplace_tab: plugins_page::MarketplaceTab,
-    /// Installed `.css` themes from `<config_dir>/openmouse/themes/`.
-    installed_themes: Vec<crate::marketplace::InstalledTheme>,
-    /// Marketplace catalog (bundled starter themes merged with remote index).
-    marketplace_catalog: crate::marketplace::MarketplaceCatalog,
-    marketplace_loading: bool,
-    /// Temporary live preview of a Marketplace theme (not persisted).
-    marketplace_preview: Option<crate::marketplace::CssTheme>,
-    /// Theme id currently being downloaded/installed.
-    marketplace_busy_id: Option<String>,
-    /// True while waiting for the browser Discord OAuth2 sign-in callback.
-    marketplace_signing_in: bool,
-    /// Shows the Discord sign-in disclaimer modal before publishing a theme.
-    marketplace_auth_modal: bool,
-    /// Theme queued to upload automatically once Discord sign-in finishes.
-    pending_upload_theme: Option<crate::marketplace::InstalledTheme>,
-    /// Open visual Theme Studio editor (when creating or editing a CSS theme).
-    theme_studio: Option<theme_studio::ThemeStudio>,
+    /// Palette of a previously selected local CSS file.
+    local_theme: Option<crate::local_theme::CssTheme>,
     /// The OBS overlay's local server, and why it last failed to start.
     obs: crate::obs::ObsServer,
     obs_error: Option<String>,
@@ -325,6 +307,7 @@ impl AppView {
             sidebar_openness: 1.,
             removal_dust: Default::default(),
             motion: motion::ShellMotion::default(),
+            local_theme: settings.custom_theme.as_deref().and_then(crate::local_theme::load_installed_theme),
             settings,
             games,
             games_scanning: false,
@@ -358,16 +341,6 @@ impl AppView {
             conflicting_apps: Vec::new(),
             conflict_alert_dismissed: false,
             plugin_open: None,
-            marketplace_tab: plugins_page::MarketplaceTab::Plugins,
-            installed_themes: crate::marketplace::list_installed_themes(),
-            marketplace_catalog: crate::marketplace::bundled_catalog(),
-            marketplace_loading: false,
-            marketplace_preview: None,
-            marketplace_busy_id: None,
-            marketplace_signing_in: false,
-            marketplace_auth_modal: false,
-            pending_upload_theme: None,
-            theme_studio: None,
             obs: Default::default(),
             obs_error: None,
             app_picker: None,
@@ -455,12 +428,6 @@ impl AppView {
         self.text_controls.colours.clear();
         self.macros.recorder = None;
         self.text_controls.listening.clear();
-        // Theme Studio's inputs belong to the old window, and the new window
-        // paints the saved theme, so drop the editor and any unsaved preview.
-        self.theme_studio = None;
-        self.motion.departing_studio = None;
-        self.marketplace_preview = None;
-
         // Text input state owns a focus handle from its original window. Rebuild
         // those inputs while preserving any text the user had not saved yet.
         let names = std::mem::take(&mut self.text_controls.names);
@@ -534,6 +501,7 @@ impl AppView {
 
 impl Default for AppView {
     fn default() -> Self {
+        let settings = Settings::default();
         Self {
             page: Page::Overview,
             control_sliders: Default::default(),
@@ -549,7 +517,8 @@ impl Default for AppView {
             sidebar_openness: 1.,
             removal_dust: Default::default(),
             motion: motion::ShellMotion::default(),
-            settings: Settings::default(),
+            local_theme: settings.custom_theme.as_deref().and_then(crate::local_theme::load_installed_theme),
+            settings,
             games: Vec::new(),
             games_scanning: false,
             devices: Devices::default(),
@@ -582,16 +551,6 @@ impl Default for AppView {
             conflicting_apps: Vec::new(),
             conflict_alert_dismissed: false,
             plugin_open: None,
-            marketplace_tab: plugins_page::MarketplaceTab::Plugins,
-            installed_themes: crate::marketplace::list_installed_themes(),
-            marketplace_catalog: crate::marketplace::bundled_catalog(),
-            marketplace_loading: false,
-            marketplace_preview: None,
-            marketplace_busy_id: None,
-            marketplace_signing_in: false,
-            marketplace_auth_modal: false,
-            pending_upload_theme: None,
-            theme_studio: None,
             obs: Default::default(),
             obs_error: None,
             app_picker: None,
@@ -811,18 +770,8 @@ impl AppView {
 
     /// Switch page programmatically; mirrors sidebar `on_click`.
     pub fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
-        let leaving_marketplace = self.page == Page::Plugins && page != Page::Plugins;
         self.motion.select(self.page, page, self.sidebar_openness);
         self.page = page;
-        if leaving_marketplace {
-            self.dismiss_theme_studio();
-            if self.marketplace_preview.take().is_some() {
-                self.repaint_theme(None, cx);
-            }
-        }
-        if page == Page::Plugins {
-            self.installed_themes = crate::marketplace::list_installed_themes();
-        }
         cx.notify();
     }
 
@@ -867,7 +816,7 @@ impl AppView {
         }
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
-        let amber = crate::theme::diagnostic_color(hsla(38.0 / 360.0, 0.92, 0.50, 1.0));
+        let amber = hsla(38.0 / 360.0, 0.92, 0.50, 1.0);
 
         let names: Vec<&str> = self.conflicting_apps.iter().map(|a| a.name).collect();
         let title = if names.len() == 1 {
@@ -1054,8 +1003,7 @@ impl Render for AppView {
                 .opacity(pose.opacity).child(body)
         });
         let toast = self.render_toast(window, cx);
-        let ascii = (self.marketplace_preview.is_some()
-            || self.settings.custom_theme.is_some()
+        let ascii = (self.local_theme.is_some()
             || self.settings.theme == ThemeChoice::Dynamic)
             .then(|| self.render_ascii_background(window, cx));
         let removal_dust = self.removal_dust.overlay(self.page == Page::Games && self.profile_editor.is_none(), window, cx);

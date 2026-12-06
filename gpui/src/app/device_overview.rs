@@ -109,7 +109,7 @@ impl AppView {
                         .items_start()
                         .gap_4()
                         .text_sm()
-                        .child(div().min_w(px(98.)).text_color(muted).child(name))
+                        .child(div().min_w(px(98.)).flex_none().text_color(muted).child(ui_text(name)))
                         .child(div().min_w_0().flex_1().text_right().font_weight(FontWeight::MEDIUM).text_color(fg).child(ui_text(value))),
                 );
             }
@@ -277,11 +277,23 @@ pub(super) fn card_title(title: &'static str, cx: &App) -> Div {
 }
 
 fn quick_row(label: &'static str, control: Div, cx: &App) -> Div {
-    h_flex()
+    let row = h_flex()
         .flex_wrap()
         .items_start()
         .gap_3()
         .py_1()
-        .child(div().w(px(118.)).pt_1().text_sm().font_weight(FontWeight::MEDIUM).text_color(cx.theme().foreground).child(ui_text(label)))
-        .child(control.flex_1().min_w(px(200.)).max_w_full())
+        // A minimum aligns short captions; an intrinsically longer caption keeps
+        // its full width and the control moves below when they cannot share a line.
+        .child(div().min_w(rems(10.5)).flex_none().whitespace_nowrap().pt_1().text_sm()
+            .font_weight(FontWeight::MEDIUM).text_color(cx.theme().foreground).child(ui_text(label)))
+        .child(control.flex_1().min_w(rems(14.)).max_w_full());
+    #[cfg(all(test, windows))]
+    if label == "Sensitivity (DPI)" {
+        return row.on_children_prepainted(|children, _, _| {
+            if let [label, controls] = children.as_slice() {
+                super::visual_tests::dense::DPI_ROW.set(Some((*label, *controls)));
+            }
+        });
+    }
+    row
 }

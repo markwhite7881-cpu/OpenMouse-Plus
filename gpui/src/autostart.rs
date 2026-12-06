@@ -13,7 +13,7 @@
 /// Passed on the command line by the OS entry (same flag as the Tauri app).
 pub const ARG: &str = "--autostart";
 
-const NAME: &str = "OpenMouse Studio";
+const NAME: &str = "OpenMouse+";
 
 fn exe() -> Result<std::path::PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| format!("could not locate the app: {e}"))?;
