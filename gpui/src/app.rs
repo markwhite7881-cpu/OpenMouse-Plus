@@ -50,6 +50,7 @@ mod settings_page;
 mod support_page;
 mod stage_panel;
 mod status_icons;
+mod supported_page;
 mod text_controls;
 mod theme_studio;
 mod transient;
@@ -100,7 +101,7 @@ impl Page {
             Page::UsbMap => "USB Routing",
             Page::Games => "Games",
             Page::Plugins => "Marketplace",
-            Page::Supported => "Supported mice",
+            Page::Supported => "Supported devices",
             Page::Settings => "Settings",
             Page::Updates => "Updates",
             Page::About => "About",
@@ -148,6 +149,8 @@ pub struct AppView {
     motion: motion::ShellMotion,
     settings: Settings,
     games: Vec<Game>,
+    /// True while the Games page's manual rescan runs off the UI thread.
+    games_scanning: bool,
     devices: Devices,
     /// Linux `/dev/hidraw*` mouse nodes blocked by permissions (always empty off Linux).
     hid_blocked: Vec<String>,
@@ -223,6 +226,15 @@ pub struct AppView {
     /// Sponsors, contributors and open-source credits for the About page.
     credits: crate::credits::Credits,
     credits_refreshed: bool,
+    /// Search box on the Supported devices page, made the first time the page renders.
+    supported_search: Option<(Entity<InputState>, Subscription)>,
+    /// Brand chip picked on the Supported devices page; `None` shows every brand.
+    supported_brand: Option<String>,
+    /// Device type id picked on the Supported devices page; empty shows the first type.
+    supported_kind: String,
+    /// Supported devices catalog: bundled, then the cached or freshly downloaded copy.
+    supported_catalog: crate::supported_catalog::Catalog,
+    supported_refreshed: bool,
     /// The on-screen game overlay while one is up.
     overlay: Option<AnyWindowHandle>,
     /// Newest scheduled presence update wins (Discord rate-limits them).
@@ -314,6 +326,7 @@ impl AppView {
             motion: motion::ShellMotion::default(),
             settings,
             games,
+            games_scanning: false,
             devices: Devices::default(),
             hid_blocked: Vec::new(),
             udev_fix: UdevFix::Idle,
@@ -372,6 +385,11 @@ impl AppView {
             checking_for_updates: false,
             credits: crate::credits::load(),
             credits_refreshed: false,
+            supported_search: None,
+            supported_brand: None,
+            supported_kind: String::new(),
+            supported_catalog: crate::supported_catalog::load(),
+            supported_refreshed: false,
             overlay: None,
             presence_seq: 0,
             startup_error: None,
@@ -451,6 +469,7 @@ impl AppView {
         }
         self.rebind_name_editor(window, cx);
         self.rebind_device_name_editor(window, cx);
+        self.rebind_supported_search(window, cx);
         self.rebind_curve_editor(window, cx);
 
         let opacity_slider = self.opacity_slider.as_ref().expect("opacity slider is built").clone();
@@ -530,6 +549,7 @@ impl Default for AppView {
             motion: motion::ShellMotion::default(),
             settings: Settings::default(),
             games: Vec::new(),
+            games_scanning: false,
             devices: Devices::default(),
             hid_blocked: Vec::new(),
             udev_fix: UdevFix::Idle,
@@ -588,6 +608,11 @@ impl Default for AppView {
             checking_for_updates: false,
             credits: crate::credits::load(),
             credits_refreshed: false,
+            supported_search: None,
+            supported_brand: None,
+            supported_kind: String::new(),
+            supported_catalog: crate::supported_catalog::load(),
+            supported_refreshed: false,
             overlay: None,
             presence_seq: 0,
             startup_error: None,
@@ -961,7 +986,7 @@ impl AppView {
         if page == Page::UsbMap {
             return self.render_usb_map(cx);
         }
-        self.render_support(cx)
+        self.render_supported(cx)
     }
 }
 
@@ -987,6 +1012,7 @@ impl Render for AppView {
         self.ensure_stage_sliders(window, cx);
         self.ensure_text_controls(window, cx);
         self.ensure_macro_recorder(cx);
+        self.prepare_supported_page(window, cx);
         self.ensure_name_editor(window, cx);
         self.ensure_device_name_editor(window, cx);
         self.ensure_curve_editor(window, cx);

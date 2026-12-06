@@ -86,6 +86,42 @@ pub(super) fn games_with_profiles_label(count: usize) -> String {
 }
 
 impl AppView {
+    /// Re-read the launcher manifests right now. The scan is blocking, so it
+    /// runs on the background executor; back on the UI thread only the
+    /// `installed` flags are applied, leaving running games, profiles and the
+    /// periodic watchers untouched. One scan at a time, like device rescan.
+    pub(super) fn rescan_games(&mut self, cx: &mut Context<Self>) {
+        if self.games_scanning {
+            return;
+        }
+        crate::logging::log("[games] manual rescan requested");
+        self.games_scanning = true;
+        cx.notify();
+        let catalog = self.games.clone();
+        cx.spawn(async move |view, cx| {
+            let updates = cx
+                .background_executor()
+                .spawn(async move { crate::game_watcher::scan_installed(&catalog) })
+                .await;
+            let _ = view.update(cx, |this, cx| {
+                this.games_scanning = false;
+                let changed = updates.iter().filter(|update| update.installed.is_some()).count();
+                this.apply_game_updates(&updates, cx);
+                let message = if changed == 0 {
+                    "Games rescanned — no changes found".to_string()
+                } else {
+                    format!(
+                        "Games rescanned — {} {} updated",
+                        changed,
+                        if changed == 1 { "game" } else { "games" }
+                    )
+                };
+                this.show_toast(message, false, cx);
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn render_games(&self, view_width: f32, cx: &mut Context<Self>) -> AnyElement {
         let (installed, catalog): (Vec<_>, Vec<_>) =
             self.games.iter().partition(|game| game.installed || game.running);
@@ -110,11 +146,17 @@ impl AppView {
                     .child(div().text_sm().text_color(muted).child(format!("{profile_count} · {running} running"))),
             )
             .child(
-                Button::new("add-custom-game")
+                h_flex().gap_2().flex_wrap().child(
+                    Button::new("rescan-games").compact().icon(IconName::RefreshCw)
+                        .label(if self.games_scanning { "Scanning…" } else { "Rescan" })
+                        .loading(self.games_scanning).disabled(self.games_scanning)
+                        .tooltip("Look for newly installed games again")
+                        .on_click(cx.listener(|this, _, _, cx| this.rescan_games(cx)))
+                ).child(Button::new("add-custom-game")
                     .primary()
                     .icon(IconName::Plus)
                     .label("Add game or app")
-                    .on_click(cx.listener(|this, _, _, cx| this.open_app_picker(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.open_app_picker(cx)))),
             );
         let mut local = div()
             .flex().flex_col().gap_3()

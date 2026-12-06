@@ -25,8 +25,7 @@ fn tile_action(tile: &Tile) -> &'static str {
 }
 
 fn connection_error(error: &str) -> String {
-    let lower = error.to_ascii_lowercase();
-    if lower.contains("asleep") || lower.contains("out of range") {
+    if super::device_io::is_sleep_timeout_error(error) {
         format!("{error} · Wake the device and retry.")
     } else {
         error.to_string()

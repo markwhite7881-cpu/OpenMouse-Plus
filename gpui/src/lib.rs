@@ -31,6 +31,7 @@ mod turnscale_import;
 mod turnscale_steam;
 pub mod settings;
 pub mod single_instance;
+pub mod supported_catalog;
 pub mod supported_devices;
 pub mod theme;
 pub mod update_check;

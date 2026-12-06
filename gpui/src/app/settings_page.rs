@@ -112,6 +112,9 @@ impl AppView {
                         })
                         .detach();
                     }
+                } else if switch_id == "dock-switch" {
+                    this.settings.show_in_dock = *enabled;
+                    crate::tray::set_show_in_dock(*enabled);
                 } else if switch_id == "discord-device" {
                     this.settings.discord_show_device = *enabled;
                     this.refresh_presence(cx);
@@ -337,7 +340,7 @@ impl AppView {
     }
 
     fn render_general_card(&self, cx: &mut Context<Self>) -> Div {
-        self.motion_card(cx)
+        let card = self.motion_card(cx)
             .child(self.motion.row(self.render_switch_row(
                 "startup-switch",
                 IconName::Power,
@@ -354,7 +357,19 @@ impl AppView {
                 "Check for newer releases at startup and every 6 hours.",
                 self.settings.auto_check_updates,
                 cx,
-            )))
+            )));
+        if cfg!(target_os = "macos") {
+            card.child(settings_divider(cx)).child(self.render_switch_row(
+                "dock-switch",
+                IconName::AppWindow,
+                "Show icon in Dock",
+                "Keep OpenMouse in the Dock. Turn off to run from the menu bar only.",
+                self.settings.show_in_dock,
+                cx,
+            ))
+        } else {
+            card
+        }
     }
 
     fn render_devices_card(&self, cx: &mut Context<Self>) -> Div {
