@@ -4,8 +4,10 @@
 use super::*;
 use super::widgets::panel;
 use crate::hid::MacroPanel;
+use gpui_kit::component::input::Input;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::time::Instant;
 
 const DELAYS: [u32; 5] = [10, 20, 50, 100, 250];
 
@@ -30,6 +32,11 @@ pub(super) struct MacroEditor {
     confirming: bool,
     error: Option<String>,
     round: u64,
+    fixed_timing: bool,
+    held: Vec<String>,
+    last_event: Option<Instant>,
+    editing: Option<(usize, Entity<InputState>, Entity<InputState>, bool)>,
+    loaded_slot: Option<i64>,
 }
 
 impl MacroEditor {
@@ -39,6 +46,37 @@ impl MacroEditor {
 
     fn delay(&self) -> u32 {
         self.delay.unwrap_or(DELAYS[1])
+    }
+
+    fn capture(&mut self, key: &str, down: bool, most: usize, now: Instant) {
+        let was_down = self.held.iter().any(|name| name == key);
+        if down == was_down { return; }
+        // Reserve room for each pending release, including this press.
+        if down && self.steps.len() + self.held.len() + 2 > most {
+            self.error = Some(format!("This macro holds {most} steps."));
+            return;
+        }
+        if let (Some(last), Some(previous)) = (self.last_event, self.steps.last_mut()) {
+            if !self.fixed_timing { previous.delay = now.saturating_duration_since(last).as_millis().min(65535) as u32; }
+        }
+        if down { self.held.push(key.to_string()); } else { self.held.retain(|name| name != key); }
+        self.last_event = Some(now);
+        self.steps.push(Step { key: key.to_string(), down, delay: if self.fixed_timing { self.delay() } else { 0 } });
+        self.confirming = false;
+        self.error = None;
+    }
+
+    fn end_capture(&mut self, most: usize) {
+        for key in self.held.clone().into_iter().rev() { self.capture(&key, false, most, Instant::now()); }
+        self.last_event = None;
+    }
+
+    fn edit_event(&mut self, index: usize, window: &mut Window, cx: &mut Context<AppView>) {
+        let step = self.steps.get(index).cloned().unwrap_or(Step { key: "A".into(), down: true, delay: 0 });
+        let name = cx.new(|cx| InputState::new(window, cx).default_value(step.key));
+        let delay = cx.new(|cx| InputState::new(window, cx).default_value(step.delay.to_string()));
+        self.editing = Some((index, name, delay, step.down));
+        cx.notify();
     }
 
     /// One press and release of `key`, with the held modifiers around it.
@@ -63,6 +101,16 @@ impl AppView {
     pub(super) fn ensure_macro_recorder(&mut self, cx: &mut Context<Self>) {
         if self.macros.recorder.is_none() {
             self.macros.recorder = Some(cx.focus_handle());
+        }
+        if self.devices.open.is_some() && self.devices.tab == DeviceTab::Buttons && !self.macros.busy && self.macros.loaded_slot != Some(self.macros.slot) {
+            let timed = self.devices.tiles.get(self.devices.selected).is_some_and(|tile| {
+                matches!(&tile.status, TileStatus::Connected(readout) if readout.tabs.macros.as_ref().is_some_and(|panel| panel.event_editor))
+            });
+            if timed {
+                let slot = self.macros.slot;
+                self.macros.loaded_slot = Some(slot);
+                self.macro_run("read", json!({ "slot": slot, "button": 0 }), cx);
+            }
         }
     }
 
@@ -102,6 +150,7 @@ impl AppView {
     pub(super) fn render_macros(&self, spec: &MacroPanel, cx: &mut Context<Self>) -> Div {
         let (fg, muted, accent) = (cx.theme().foreground, cx.theme().muted_foreground, cx.theme().primary);
         let slot = self.macros.slot;
+        let event_editor = spec.event_editor;
         let device = if self.devices.tiles.get(self.devices.selected).is_some_and(|t| t.keyboard) { "keyboard" } else { "mouse" };
         let button = self.macros.button.or_else(|| spec.buttons.first().map(|b| b.value)).unwrap_or(0);
         let note = |text: String| div().text_xs().text_color(muted).child(text);
@@ -117,8 +166,12 @@ impl AppView {
                 // Just the number where there are many.
                 let text = if spec.slots.len() > 6 { (value + 1).to_string() } else { choice.label.clone() };
                 slots = slots.child(self.chip(format!("macro-slot-{value}"), text, slot == value, cx, move |this, cx| {
+                    if this.macros.busy || (event_editor && this.macros.slot == value) { return; }
                     this.macros.slot = value;
                     this.macros.steps.clear();
+                    this.macros.held.clear();
+                    this.macros.editing = None;
+                    this.macros.last_event = None;
                     this.macros.confirming = false;
                     this.macros.error = None;
                     cx.notify();
@@ -145,9 +198,17 @@ impl AppView {
         }
 
         let mut delays = segmented(cx);
+        if event_editor {
+            delays = delays.child(self.chip("macro-delay-real".into(), "Recorded timing".into(), !self.macros.fixed_timing, cx, |this, cx| {
+                this.macros.fixed_timing = false;
+                this.macros.last_event = None;
+                cx.notify();
+            }));
+        }
         for ms in DELAYS {
-            delays = delays.child(self.chip(format!("macro-delay-{ms}"), format!("{ms} ms"), self.macros.delay() == ms, cx, move |this, cx| {
+            delays = delays.child(self.chip(format!("macro-delay-{ms}"), format!("{ms} ms"), (!event_editor || self.macros.fixed_timing) && self.macros.delay() == ms, cx, move |this, cx| {
                 this.macros.delay = Some(ms);
+                this.macros.fixed_timing = true;
                 cx.notify();
             }));
         }
@@ -156,6 +217,7 @@ impl AppView {
         let (most, modifiers) = (spec.max_steps, spec.modifiers);
         if let Some(handle) = self.macros.recorder.clone() {
             let focus = handle.clone();
+            let modifier_focus = handle.clone();
             card = card.child(
                 div()
                     .id("macro-recorder")
@@ -169,27 +231,55 @@ impl AppView {
                     .cursor_pointer()
                     .text_sm()
                     .text_color(muted)
-                    .child("Click here, then type. Each key is added as a press and a release.")
-                    .on_click(cx.listener(move |_, _, window, cx| window.focus(&focus, cx)))
+                    .child(if event_editor { "Click here to record. Hold and release keys in the order you want." } else { "Click here, then type. Each key is added as a press and a release." })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.macros.end_capture(most);
+                        window.focus(&focus, cx)
+                    }))
                     .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
                         cx.stop_propagation();
                         let Some(text) = super::receiver_panel::combination(&event.keystroke) else { return };
                         let mut parts: Vec<&str> = text.trim_start_matches("Keyboard: ").split('+').collect();
                         let Some(key) = parts.pop() else { return };
-                        if !modifiers && !parts.is_empty() {
+                        if event_editor {
+                            if !event.is_held { this.macros.capture(key, true, most, Instant::now()); }
+                        } else if !modifiers && !parts.is_empty() {
                             this.macros.error = Some("This mouse's macros can't hold Ctrl, Shift, Alt or Win.".to_string());
                         } else {
                             this.macros.record(key, &parts, most);
                         }
                         cx.notify();
-                    })),
+                    }))
+                    .when(event_editor, |row| row.on_key_up(cx.listener(move |this, event: &KeyUpEvent, _, cx| {
+                        cx.stop_propagation();
+                        if let Some(text) = super::receiver_panel::combination(&event.keystroke) {
+                            if let Some(key) = text.trim_start_matches("Keyboard: ").split('+').next_back() {
+                                this.macros.capture(key, false, most, Instant::now());
+                            }
+                        }
+                        cx.notify();
+                    })).on_modifiers_changed(cx.listener(move |this, event: &ModifiersChangedEvent, window, cx| {
+                        if !modifier_focus.is_focused(window) { return; }
+                        let mods = event.modifiers;
+                        for (name, down) in [("Ctrl",mods.control),("Shift",mods.shift),("Alt",mods.alt),("Win",mods.platform)] {
+                            this.macros.capture(name, down, most, Instant::now());
+                        }
+                        cx.notify();
+                    }))),
             );
         }
         if spec.mouse {
             let mut clicks = h_flex().gap_1().flex_wrap();
             for name in ["Left", "Right", "Middle", "Back", "Forward"] {
                 clicks = clicks.child(self.chip(format!("macro-click-{name}"), format!("+ {name} click"), false, cx, move |this, cx| {
-                    this.macros.record(&format!("Mouse {name}"), &[], most);
+                    let key = format!("Mouse {name}");
+                    if event_editor {
+                        this.macros.end_capture(most);
+                        let now = Instant::now();
+                        this.macros.capture(&key, true, most, now);
+                        this.macros.capture(&key, false, most, now);
+                        this.macros.last_event = None;
+                    } else { this.macros.record(&key, &[], most); }
                     cx.notify();
                 }));
             }
@@ -197,16 +287,20 @@ impl AppView {
         }
 
         let mut steps = h_flex().gap_1().flex_wrap();
-        for step in &self.macros.steps {
+        for (index, step) in self.macros.steps.iter().enumerate() {
             let arrow = if step.down { "↓" } else { "↑" };
             steps = steps.child(
-                div()
+                div().id(("macro-step", index))
                     .px_2()
                     .py_0p5()
                     .rounded_md()
                     .bg(Hsla { a: 0.08, ..fg })
                     .text_xs()
-                    .child(format!("{arrow} {} · {} ms", step.key, step.delay)),
+                    .child(format!("{arrow} {} · {} ms", step.key, step.delay))
+                    .when(event_editor, |row| row.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
+                        this.macros.end_capture(most);
+                        this.macros.edit_event(index, window, cx);
+                    }))),
             );
         }
         card = card.child(note(format!("{} of {most} steps", self.macros.steps.len()))).child(steps);
@@ -216,19 +310,78 @@ impl AppView {
         let small = |id: &'static str, text: &'static str, enabled: bool| {
             Button::new(id).compact().ghost().label(text).disabled(!enabled)
         };
+        if event_editor {
+            card = card.child(small("macro-add-step", "Add event", !busy && self.macros.steps.len() < most)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.macros.end_capture(most);
+                    this.macros.edit_event(this.macros.steps.len(), window, cx);
+                })));
+            if let Some((index, key, delay, down)) = &self.macros.editing {
+                let (index, down) = (*index, *down);
+                let existing = index < self.macros.steps.len();
+                let mut row = h_flex().gap_2().flex_wrap().items_center()
+                    .child(label("Key")).child(div().w(px(160.)).child(Input::new(key).small()))
+                    .child(small("macro-edge", if down { "Press" } else { "Release" }, true).on_click(cx.listener(|this, _, _, cx| {
+                        if let Some((_, _, _, down)) = &mut this.macros.editing { *down = !*down; }
+                        cx.notify();
+                    })))
+                    .child(label("Delay (ms)")).child(div().w(px(88.)).child(Input::new(delay).small()));
+                row = row.child(small("macro-apply-step", "Apply event", !busy).on_click(cx.listener(move |this, _, _, cx| {
+                    let Some((index, name, delay, down)) = &this.macros.editing else { return };
+                    let key = name.read(cx).value().to_string();
+                    let ms = delay.read(cx).value().trim().parse::<u16>();
+                    if key.trim().is_empty() || ms.is_err() {
+                        this.macros.error = Some("Enter a key name and a delay from 0 to 65535 ms.".into());
+                    } else {
+                        let step = Step { key, delay: ms.unwrap() as u32, down: *down };
+                        if let Some(original) = this.macros.steps.get_mut(*index) { *original = step; }
+                        else if this.macros.steps.len() < most { this.macros.steps.push(step); }
+                        this.macros.editing = None;
+                        this.macros.error = None;
+                    }
+                    cx.notify();
+                })));
+                if existing {
+                    for (id, text, target) in [("macro-earlier", "Move earlier", index.checked_sub(1)), ("macro-later", "Move later", (index+1 < self.macros.steps.len()).then_some(index+1))] {
+                        row = row.child(small(id, text, target.is_some()).on_click(cx.listener(move |this, _, window, cx| {
+                            if let Some(target) = target {
+                                this.macros.steps.swap(index, target);
+                                this.macros.edit_event(target, window, cx);
+                            }
+                        })));
+                    }
+                    row = row.child(small("macro-delete-step", "Delete event", true).on_click(cx.listener(move |this, _, _, cx| {
+                        this.macros.steps.remove(index);
+                        this.macros.editing = None;
+                        cx.notify();
+                    })));
+                }
+                card = card.child(row.child(small("macro-cancel-step", "Cancel", true).on_click(cx.listener(|this, _, _, cx| {
+                    this.macros.editing = None;
+                    cx.notify();
+                })))).child(note("Examples: A, Right Ctrl, Mouse Left, 0x0059 (keypad 1).".into()));
+            }
+        }
         let mut actions = h_flex()
             .gap_2()
             .justify_end()
-            .child(small("macro-undo", "Remove last", !empty).on_click(cx.listener(|this, _, _, cx| {
+            .child(small("macro-undo", "Remove last", !empty).on_click(cx.listener(move |this, _, _, cx| {
+                this.macros.end_capture(most);
                 this.macros.steps.pop();
+                this.macros.editing = None;
                 cx.notify();
             })))
             .child(small("macro-clear", "Clear", !empty).on_click(cx.listener(|this, _, _, cx| {
                 this.macros.steps.clear();
+                this.macros.held.clear();
+                this.macros.last_event = None;
+                this.macros.editing = None;
                 cx.notify();
             })));
         if spec.readable {
             actions = actions.child(small("macro-read", if device == "keyboard" { "Read from keyboard" } else { "Read from mouse" }, !busy).on_click(cx.listener(move |this, _, _, cx| {
+                this.macros.end_capture(most);
+                this.macros.editing = None;
                 this.macro_run("read", json!({ "slot": slot, "button": button }), cx)
             })));
         }
@@ -238,12 +391,13 @@ impl AppView {
             Button::new("macro-save")
                 .compact()
                 .label(if confirming { "Erase the others and save" } else if device == "keyboard" { "Save to keyboard" } else { "Save to mouse" })
-                .disabled(busy)
+                .disabled(busy || (event_editor && self.macros.editing.is_some()))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if warns && !this.macros.confirming {
                         this.macros.confirming = true;
                         cx.notify();
                     } else {
+                        this.macros.end_capture(most);
                         let args = json!({ "slot": slot, "button": button, "steps": this.macros.steps });
                         this.macro_run("save", args, cx);
                     }
@@ -263,6 +417,30 @@ impl AppView {
 #[cfg(test)]
 mod tests {
     use super::MacroEditor;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn timed_capture_keeps_overlapping_keys_and_ignores_repeat_messages() {
+        let mut editor = MacroEditor::default();
+        let t = Instant::now();
+        for (key, down, ms) in [("A", true, 0), ("A", true, 3), ("D", true, 17), ("A", false, 42), ("D", false, 100)] {
+            editor.capture(key, down, 10, t + Duration::from_millis(ms));
+        }
+        let result: Vec<_> = editor.steps.iter().map(|s| (s.key.as_str(), s.down, s.delay)).collect();
+        assert_eq!(result, [("A", true, 17), ("D", true, 25), ("A", false, 58), ("D", false, 0)]);
+    }
+
+    #[test]
+    fn recorder_reserves_space_for_releases_and_finishes_held_keys() {
+        let mut editor = MacroEditor::default();
+        editor.capture("Ctrl", true, 3, Instant::now());
+        editor.capture("B", true, 3, Instant::now());
+        editor.end_capture(3);
+        assert_eq!(editor.steps.len(), 2);
+        assert_eq!(editor.steps[0].key, "Ctrl");
+        assert!(!editor.steps[1].down);
+        assert!(editor.held.is_empty());
+    }
 
     #[test]
     fn a_recorded_combination_wraps_the_key_in_its_modifiers() {

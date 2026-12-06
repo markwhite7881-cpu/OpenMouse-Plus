@@ -82,6 +82,28 @@ impl AppView {
     /// where the art should dominate.
     pub(super) fn device_art(&self, tile: &Tile, side: f32, zoom: f32) -> Div {
         let frame = div().relative().flex_none().w(px(side)).h(px(side)).overflow_hidden();
+        if tile.keyboard && tile.key.eq_ignore_ascii_case("373b:105d") && tile.art.is_none() {
+            // An offline outline of the actual 61-key ANSI layout.
+            let unit = side / 16.0;
+            let mut board = div().absolute().top(px((side - unit * 5.4) / 2.0))
+                .left(px(unit * 0.3)).w(px(unit * 15.4)).h(px(unit * 5.4))
+                .rounded(px(unit * 0.22)).bg(rgb(0x32353b));
+            for (row, widths) in [
+                &[1.,1.,1.,1.,1.,1.,1.,1.,1.,1.,1.,1.,1.,2.][..],
+                &[1.5,1.,1.,1.,1.,1.,1.,1.,1.,1.,1.,1.,1.,1.5],
+                &[1.75,1.,1.,1.,1.,1.,1.,1.,1.,1.,1.,1.,2.25],
+                &[2.25,1.,1.,1.,1.,1.,1.,1.,1.,1.,1.,2.75],
+                &[1.25,1.25,1.25,6.25,1.25,1.25,1.25,1.25],
+            ].iter().enumerate() {
+                let mut x = 0.24;
+                for width in *widths {
+                    board = board.child(div().absolute().left(px(x * unit)).top(px((row as f32 + 0.24) * unit))
+                        .w(px((width - 0.08) * unit)).h(px(unit * 0.9)).rounded(px(unit * 0.12)).bg(rgb(0xe0e2e5)));
+                    x += width;
+                }
+            }
+            return frame.child(board);
+        }
         if tile.keyboard && tile.art.is_none() {
             static PICTURE: std::sync::LazyLock<std::sync::Arc<Image>> = std::sync::LazyLock::new(|| {
                 let bytes = include_bytes!("../../assets/unknown-keyboard.png");

@@ -57,6 +57,32 @@ pub struct Warning {
 /// Whether writing `value` to the control `id` should be confirmed first.
 /// `label` and `current` are the control's, where the page has them.
 pub fn warning(id: &str, label: &str, current: &Value, value: &Value) -> Option<Warning> {
+    match id {
+        "mad60.fgg.load" | "mad60.profile.load" => return Some(Warning {
+            title: "Apply this keyboard profile?",
+            detail: "The file will replace settings on the connected MAD60. Export its current profile to keep a copy.",
+            proceed: "Apply profile",
+        }),
+        "mad60.resetKeys" => return Some(Warning {
+            title: "Restore the default key assignments?",
+            detail: "This replaces the key assignments on all four keyboard layers. Export a profile first if you want to restore your mappings later.",
+            proceed: "Restore keys",
+        }),
+        "mad60.resetDevice" => return Some(Warning {
+            title: "Restore the MAD60 factory settings?",
+            detail: "This sends a factory reset to the keyboard. Export a profile first if you want to keep your current configuration.",
+            proceed: "Factory reset",
+        }),
+        "mad60.preset.apply" | "mad60.preset.update" | "mad60.preset.delete" if value.as_str().is_some_and(|s| !s.is_empty()) => {
+            return Some(match id {
+                "mad60.preset.apply" => Warning { title: "Apply this MAD60 preset?", detail: "This replaces the keyboard configuration with the selected local preset.", proceed: "Apply" },
+                "mad60.preset.update" => Warning { title: "Replace this local preset?", detail: "The current keyboard configuration will replace the saved copy.", proceed: "Replace" },
+                _ => Warning { title: "Delete this local preset?", detail: "This removes the selected preset from this computer.", proceed: "Delete" },
+            });
+        }
+        _ if id.starts_with("mad60.preset.") => return None,
+        _ => {}
+    }
     if id.starts_with("x.reset.resetButton") {
         return Some(Warning {
             title: "Reset button assignments?",
@@ -185,6 +211,13 @@ mod tests {
     #[test]
     fn risky_changes_ask_first_and_ordinary_ones_do_not() {
         let ask = |id, label, current: Value, value: Value| warning(id, label, &current, &value).is_some();
+        assert!(ask("mad60.resetKeys", "", Value::Null, json!(true)));
+        assert!(ask("mad60.resetDevice", "", Value::Null, json!(true)));
+        assert!(!ask("mad60.preset.apply", "", json!(""), json!("")));
+        assert!(!ask("mad60.preset.create", "", json!(""), json!("Arena")));
+        for id in ["mad60.preset.apply", "mad60.preset.update", "mad60.preset.delete"] {
+            assert!(ask(id, "", json!(""), json!("Arena")));
+        }
         assert!(ask("mchose.kb.deleteprofile", "Delete profile", json!(-1), json!(1)));
         assert!(!ask("mchose.kb.deleteprofile", "Delete profile", json!(-1), json!(-1)));
         assert!(ask("mchose.kb.resetprofile", "Reset profile", json!(-1), json!(2)));

@@ -532,6 +532,10 @@ impl AppView {
     /// Writes one Buttons/Advanced control (always immediate, as in the Tauri
     /// app) and shows the value that was sent once the mouse accepts it.
     pub(super) fn set_control(&mut self, id: String, value: serde_json::Value, cx: &mut Context<Self>) {
+        if id.starts_with("mad60.") && self.editing_profile().is_some() {
+            self.show_toast("Open the MAD60 device page to edit its keyboard settings.", true, cx);
+            return;
+        }
         if id.starts_with("x.lg.") && self.editing_profile().is_some() {
             self.show_toast("This acts on the mouse right away, so a game profile can't keep it.", true, cx);
             return;
@@ -597,14 +601,20 @@ impl AppView {
                     Ok(Ok(applied)) => {
                         // Keyboard profile edits return verified tabs with canonical values.
                         // The typed expression may differ from the value stored by the device.
-                        let confirmed_tabs = id.starts_with("logi.keyboard.")
+                        let mad60_reset = matches!(id.as_str(), "mad60.resetKeys" | "mad60.resetDevice") && applied.as_i64() == Some(-1);
+                        let confirmed_tabs = mad60_reset || id.starts_with("logi.keyboard.")
                             || id.starts_with("via.")
+                            || (id.starts_with("mad60.") && applied.get("tabs").is_some())
                             || (id.starts_with("mchose.kb.") && applied.get("tabs").is_some());
                         if !confirmed_tabs {
                             expected.push(Expected { action: format!("control:{id}"), value: value.clone() });
                         }
                         let name = v.control_name(&key, &id);
-                        v.saved(&name, cx);
+                        if mad60_reset {
+                            v.show_toast("The MAD60 acknowledged the reset. Reading the keyboard again.", false, cx);
+                        } else {
+                            v.saved(&name, cx);
+                        }
                         if id.starts_with("via.") && id != "via.file.save" && v.devices.open.as_deref() == Some(key.as_str()) {
                             v.keyboard.drop_board();
                             if matches!(v.devices.tab, DeviceTab::Keys | DeviceTab::Actuation) {
@@ -618,10 +628,11 @@ impl AppView {
                                 r.tabs = tabs;
                             }
                         }
-                        if id == "mchose.kb.calibrate" {
+                        if id == "mchose.kb.calibrate" || (id == "mad60.calibration" && value.as_i64() == Some(0)) {
                             v.follow_calibration(key.clone(), cx);
                         }
-                        if matches!(id.as_str(), "mchose.kb.profile" | "mchose.kb.newprofile" | "mchose.kb.loadprofile")
+                        if matches!(id.as_str(), "mchose.kb.profile" | "mchose.kb.newprofile" | "mchose.kb.loadprofile"
+                            | "mad60.profile.load" | "mad60.fgg.load" | "mad60.preset.apply" | "mad60.resetKeys" | "mad60.resetDevice")
                             && v.devices.open.as_deref() == Some(key.as_str())
                         {
                             v.keyboard.forget_device_data();

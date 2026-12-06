@@ -450,6 +450,8 @@ pub struct MacroChoice {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MacroPanel {
+    #[serde(default)]
+    pub event_editor: bool,
     pub slots: Vec<MacroChoice>,
     pub buttons: Vec<MacroChoice>,
     pub max_steps: usize,
@@ -970,8 +972,30 @@ fn profile_file_name_ok(name: &str) -> bool {
 
 /// `list`, `save` and `load` for saved keyboard profiles. Answers JSON: `{"ok": ...}` or `{"error": "..."}`.
 fn profile_files(action: &str, name: &str, text: &str) -> String {
+    let Some(dir) = profile_dir() else {
+        return serde_json::json!({ "error": "No settings folder on this computer." }).to_string();
+    };
+    profile_files_in(dir, action, name, text)
+}
+
+fn profile_files_in(dir: std::path::PathBuf, action: &str, name: &str, text: &str) -> String {
     let fail = |message: &str| serde_json::json!({ "error": message }).to_string();
-    let Some(dir) = profile_dir() else { return fail("No settings folder on this computer.") };
+    let (action, dir, mad60) = match action.strip_prefix("mad60.") {
+        Some(action) => (action, dir.join("mad60"), true),
+        None => (action, dir, false),
+    };
+    if action != "list" && !profile_file_name_ok(name) {
+        return fail("Use letters, digits, spaces, - and _ in the name (up to 40).");
+    }
+    if mad60 && action != "list" {
+        let upper = name.to_ascii_uppercase();
+        let numbered = upper.strip_prefix("COM").or_else(|| upper.strip_prefix("LPT"));
+        if name.trim() != name || matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+            || numbered.is_some_and(|suffix| matches!(suffix, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"))
+        {
+            return fail("Choose a different preset name.");
+        }
+    }
     match action {
         "list" => {
             let mut names: Vec<String> = std::fs::read_dir(&dir)
@@ -986,15 +1010,31 @@ fn profile_files(action: &str, name: &str, text: &str) -> String {
             names.sort();
             serde_json::json!({ "ok": names }).to_string()
         }
-        "save" | "load" if !profile_file_name_ok(name) => fail("Use letters, digits, spaces, - and _ in the name (up to 40)."),
-        "save" => {
+        "delete" if mad60 => match std::fs::remove_file(dir.join(format!("{name}.json"))) {
+            Ok(()) => serde_json::json!({ "ok": true }).to_string(),
+            Err(error) => fail(&format!("Could not remove the preset: {error}")),
+        },
+        "save" | "create" if action == "save" || mad60 => {
             if text.len() > 1_000_000 {
                 return fail("That profile is too large.");
             }
-            let temp = dir.join(format!("{name}.json.tmp"));
+            let target = dir.join(format!("{name}.json"));
+            if mad60 && action == "save" && !target.is_file() {
+                return fail("That preset is no longer in the local library.");
+            }
+            static NEXT_FILE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let sequence = NEXT_FILE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let temp = dir.join(format!("{name}.{}.{sequence}.json.tmp", std::process::id()));
             let saved = std::fs::create_dir_all(&dir)
                 .and_then(|_| std::fs::write(&temp, text))
-                .and_then(|_| std::fs::rename(&temp, dir.join(format!("{name}.json"))));
+                .and_then(|_| if action == "create" {
+                    // Publish the complete file without replacing an existing preset.
+                    std::fs::hard_link(&temp, &target)?;
+                    let _ = std::fs::remove_file(&temp);
+                    Ok(())
+                } else {
+                    std::fs::rename(&temp, &target)
+                });
             if let Err(error) = saved {
                 let _ = std::fs::remove_file(&temp);
                 return fail(&format!("Could not save the profile: {error}"));
@@ -1159,6 +1199,28 @@ mod erased {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mad60_presets_keep_their_own_namespace_and_never_overwrite_on_create() {
+        let root = std::env::temp_dir().join(format!("openmouse-mad60-presets-{}", std::process::id()));
+        let call = |action, name, text| -> Value {
+            serde_json::from_str(&profile_files_in(root.clone(), action, name, text)).unwrap()
+        };
+        assert_eq!(call("save", "Office", "other")["ok"], true);
+        assert_eq!(call("mad60.create", "Office", "original")["ok"], true);
+        assert!(call("mad60.create", "Office", "duplicate")["error"].is_string());
+        assert_eq!(call("mad60.load", "Office", "")["ok"], "original");
+        assert_eq!(call("mad60.save", "Office", "updated")["ok"], true);
+        assert_eq!(call("mad60.list", "", "")["ok"], serde_json::json!(["Office"]));
+        assert!(call("mad60.delete", "../Office", "")["error"].is_string());
+        assert!(call("mad60.create", "COM1", "data")["error"].is_string());
+        assert_eq!(call("mad60.delete", "Office", "")["ok"], true);
+        assert!(call("mad60.load", "Office", "")["error"].is_string());
+        assert_eq!(call("load", "Office", "")["ok"], "other");
+        std::fs::remove_file(root.join("Office.json")).unwrap();
+        std::fs::remove_dir(root.join("mad60")).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
 
     #[test]
     fn validates_downloaded_images_with_part_extension() {

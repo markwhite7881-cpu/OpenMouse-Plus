@@ -459,6 +459,50 @@ async fn review(hwnd: usize, handle: AnyWindowHandle, view: Entity<AppView>, out
 #[::core::prelude::v1::test]
 #[ignore = "opens a native Windows render fixture and writes PNG frames"]
 fn native_windows_review() {
+    run_windows_review(false);
+}
+
+#[::core::prelude::v1::test]
+#[ignore = "renders the local editors with a connected MAD60 HE; read-only"]
+fn native_mad60_review() {
+    run_windows_review(true);
+}
+
+async fn mad60_review(hwnd: usize, view: Entity<AppView>, out: PathBuf, cx: &mut AsyncApp) -> Result<()> {
+    let key = "373b:105d";
+    let service = view.update(cx, |app, _| app.hid_service());
+    let listed = service.list_candidates().await?.map_err(|error| anyhow!(error))?;
+    ensure!(listed.iter().any(|device| device.info.key == key), "keyboard disconnected");
+    let device = service.connect(key).await?.map_err(|error| anyhow!(error))?;
+    std::fs::create_dir_all(&out)?;
+    view.update(cx, |app, cx| {
+        let tile = &mut app.devices.tiles[1];
+        tile.key = key.into();
+        tile.brand = "MADLIONS".into();
+        tile.display_brand = tile.brand.clone();
+        tile.name = "MADLIONS MAD60 HE".into();
+        tile.default_name = tile.name.clone();
+        tile.art = None;
+        tile.status = TileStatus::Connected(DeviceReadout::from_status(&device.status,device.controls,device.tabs.unwrap_or_default()));
+        app.devices.selected = 1;
+        app.devices.open = Some(key.into());
+        app.set_page(Page::Overview, cx);
+    });
+    for tab in [DeviceTab::Actuation,DeviceTab::Keys,DeviceTab::Lighting,DeviceTab::Buttons,DeviceTab::Advanced] {
+        view.update(cx, |app,cx| {
+            app.devices.tab = tab;
+            if matches!(tab, DeviceTab::Actuation | DeviceTab::Keys | DeviceTab::Lighting) {
+                app.load_keyboard_tab(tab,cx);
+            }
+            cx.notify();
+        });
+        futures_timer::Delay::new(Duration::from_millis(900)).await;
+        still(hwnd,out.join(format!("mad60-{}.png",tab.label())),cx).await?;
+    }
+    Ok(())
+}
+
+fn run_windows_review(keyboard: bool) {
     let output = std::env::var_os("OPENMOUSE_VISUAL_DIR")
         .map(PathBuf::from)
         .expect("set OPENMOUSE_VISUAL_DIR to the output directory");
@@ -488,7 +532,7 @@ fn native_windows_review() {
             })
             .unwrap();
         cx.spawn(async move |cx| {
-            let capture = review(hwnd, handle, view, output, cx).await;
+            let capture = if keyboard { mad60_review(hwnd, view, output, cx).await } else { review(hwnd, handle, view, output, cx).await };
             completed.replace(Some(capture));
             cx.update(|cx| cx.quit());
         })

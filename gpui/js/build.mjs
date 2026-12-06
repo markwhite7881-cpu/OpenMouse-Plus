@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { redragonSpeedup } from "./redragon-speedup.mjs";
 import { travelRate } from "./travel-rate.mjs";
+import { mad60Product } from "./mad60-product.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 await build({
@@ -28,7 +29,7 @@ await build({
   minifyIdentifiers: true,
   keepNames: true,
   legalComments: "none",
-  plugins: [redragonSpeedup, travelRate],
+  plugins: [redragonSpeedup, travelRate, mad60Product],
   alias: {
     "@tauri-apps/api/core": path.join(here, "shims/tauri-core.ts"),
     "@tauri-apps/api/event": path.join(here, "shims/tauri-event.ts"),

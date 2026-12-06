@@ -94,6 +94,8 @@ pub(super) struct Board {
     /// Changes are in the keyboard as soon as they are made, so nothing needs saving.
     #[serde(default)]
     stored: bool,
+    #[serde(default, rename = "liveTravel")]
+    live_travel: bool,
 }
 
 impl Board {
@@ -129,6 +131,14 @@ pub(super) struct Lights {
     on: bool,
     effect: u32,
     brightness: u32,
+    #[serde(rename = "brightnessMax")]
+    brightness_max: u32,
+    #[serde(rename = "brightnessMin")]
+    brightness_min: u32,
+    #[serde(rename = "brightnessStep")]
+    brightness_step: u32,
+    #[serde(rename = "speedMin")]
+    speed_min: u32,
     speed: u32,
     colour: u32,
     palette: Vec<[u8; 3]>,
@@ -139,6 +149,10 @@ pub(super) struct Lights {
     /// Cycle through colours instead of using `rgb`.
     rainbow: bool,
     rgb: Option<[u8; 3]>,
+    #[serde(rename = "multiColour")]
+    multi_colour: bool,
+    #[serde(rename = "saveColours")]
+    save_colours: bool,
 }
 
 impl Default for Lights {
@@ -147,6 +161,10 @@ impl Default for Lights {
             on: true,
             effect: 0,
             brightness: 0,
+            brightness_max: 100,
+            brightness_min: 0,
+            brightness_step: 10,
+            speed_min: 0,
             speed: 0,
             colour: 0,
             palette: Vec::new(),
@@ -155,8 +173,18 @@ impl Default for Lights {
             direction: 0,
             rainbow: false,
             rgb: None,
+            multi_colour: true,
+            save_colours: false,
         }
     }
+}
+
+#[derive(Deserialize)]
+struct TravelSample {
+    row: u8,
+    col: u8,
+    mm: f32,
+    adc: u16,
 }
 
 #[derive(Default)]
@@ -165,6 +193,11 @@ pub(super) struct KeyboardPanel {
     lights: Option<Lights>,
     /// Selected keys, by matrix row and column.
     selected: BTreeSet<(u8, u8)>,
+    live_key: Option<(u8, u8)>,
+    live_session: u64,
+    live_sample: Option<TravelSample>,
+    live_peak: f32,
+    live_error: Option<String>,
     /// Actuation values chosen but not yet written.
     draft: BTreeMap<String, f64>,
     /// The group of assignable keys on show.
@@ -185,17 +218,27 @@ pub(super) struct KeyboardPanel {
 }
 
 impl KeyboardPanel {
+    fn stop_live(&mut self) {
+        self.live_key = None;
+        self.live_session = self.live_session.wrapping_add(1);
+        self.live_sample = None;
+        self.live_peak = 0.0;
+        self.live_error = None;
+    }
+
     pub(super) fn reset(&mut self) {
         *self = KeyboardPanel { round: self.round + 1, ..Default::default() };
     }
 
     pub(super) fn drop_board(&mut self) {
+        self.stop_live();
         self.board = None;
         self.busy = false;
         self.round += 1;
     }
 
     pub(super) fn forget_device_data(&mut self) {
+        self.stop_live();
         self.board = None;
         self.lights = None;
         self.colours = None;
@@ -204,6 +247,7 @@ impl KeyboardPanel {
     }
 
     pub(super) fn clear_selection(&mut self) {
+        self.stop_live();
         self.selected.clear();
         self.draft.clear();
         self.error = None;
@@ -555,6 +599,85 @@ impl AppView {
         col.into_any_element()
     }
 
+    fn start_key_travel(&mut self, row: u8, col: u8, cx: &mut Context<Self>) {
+        let Some(device) = self.devices.open.clone() else { return };
+        self.keyboard.stop_live();
+        self.keyboard.live_key = Some((row, col));
+        let session = self.keyboard.live_session;
+        let round = self.keyboard.round;
+        let service = self.hid_service();
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            loop {
+                let ready = view.update(cx, |v: &mut Self, cx| {
+                    if v.keyboard.round != round || v.keyboard.live_session != session { return None; }
+                    if v.page != Page::Overview || v.devices.tab != DeviceTab::Actuation
+                        || v.devices.open.as_ref() != Some(&device) || !crate::activity::ACTIVITY.is_active()
+                    {
+                        v.keyboard.stop_live();
+                        cx.notify();
+                        return None;
+                    }
+                    Some(!v.keyboard.busy && v.devices.writing.is_none())
+                });
+                match ready {
+                    Ok(Some(true)) => {
+                        let reply = service.keyboard(&device, "travel", json!({ "row": row, "col": col })).await;
+                        let keep = view.update(cx, |v: &mut Self, cx| {
+                            if v.keyboard.round != round || v.keyboard.live_session != session { return false; }
+                            let sample = reply.map_err(|_| "Device runtime stopped".to_string())
+                                .and_then(|r| r)
+                                .and_then(|value| serde_json::from_value::<TravelSample>(value).map_err(|e| e.to_string()));
+                            match sample {
+                                Ok(s) if (s.row, s.col) == (row, col) => {
+                                    v.keyboard.live_peak = v.keyboard.live_peak.max(s.mm);
+                                    v.keyboard.live_sample = Some(s);
+                                }
+                                other => {
+                                    v.keyboard.stop_live();
+                                    v.keyboard.live_error = Some(other.err().unwrap_or_else(|| "The keyboard reported a different switch.".into()));
+                                }
+                            }
+                            cx.notify();
+                            v.keyboard.live_key.is_some()
+                        });
+                        if !matches!(keep, Ok(true)) { break; }
+                    }
+                    Ok(Some(false)) => {}
+                    _ => break,
+                }
+                cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
+            }
+        }).detach();
+    }
+
+    fn key_travel_meter(&self, board: &Board, row: u8, col: u8, cx: &mut Context<Self>) -> Div {
+        let active = self.keyboard.live_key == Some((row, col));
+        let key = board.keys.iter().find(|k| (k.row, k.col) == (row, col));
+        let name = key.map(|k| k.standard_label.as_str()).unwrap_or("");
+        let sample = self.keyboard.live_sample.as_ref();
+        let mut meter = div().flex().flex_col().gap_2().child(
+            h_flex().justify_between().items_center()
+                .child(div().text_sm().child(format!("Live travel · {name}")))
+                .child(Button::new("mad60-live-travel").compact().ghost()
+                    .label(if active { "Stop" } else { "Measure" })
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        if active { v.keyboard.stop_live(); cx.notify(); }
+                        else { v.start_key_travel(row, col, cx); }
+                    }))),
+        );
+        if let Some(s) = sample {
+            meter = meter.child(div().h(px(6.)).w_full().rounded_sm().bg(cx.theme().muted)
+                .child(div().h_full().w(relative((s.mm / 3.5).clamp(0.0, 1.0))).bg(cx.theme().primary)))
+                .child(div().text_xs().text_color(cx.theme().muted_foreground)
+                    .child(format!("{:.2} mm · Peak {:.2} mm · Sensor {}", s.mm, self.keyboard.live_peak, s.adc)));
+        }
+        if let Some(err) = &self.keyboard.live_error {
+            meter = meter.child(div().text_xs().text_color(cx.theme().muted_foreground).child(err.clone()));
+        }
+        meter
+    }
+
     fn render_actuation(&self, board: &Board, cx: &mut Context<Self>) -> Vec<Div> {
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
@@ -572,6 +695,7 @@ impl AppView {
                         .map(|k| (k.row, k.col))
                         .collect(),
                 };
+                this.keyboard.stop_live();
                 this.keyboard.draft.clear();
                 cx.notify();
             }))
@@ -587,13 +711,14 @@ impl AppView {
             |_| false,
             cx,
             |this, row, col, cx| {
+                this.keyboard.stop_live();
                 if !this.keyboard.selected.remove(&(row, col)) {
                     this.keyboard.selected.insert((row, col));
                 }
                 cx.notify();
             },
         );
-        let keys = panel(cx)
+        let mut keys = panel(cx)
             .child(
                 h_flex()
                     .justify_between()
@@ -605,6 +730,10 @@ impl AppView {
             .child(div().text_xs().text_color(muted).child("Click keys to select them. Each shows its actuation point in mm."));
 
         let count = self.keyboard.selected.len();
+        if board.live_travel && count == 1 {
+            let &(row, col) = self.keyboard.selected.iter().next().unwrap();
+            keys = keys.child(self.key_travel_meter(board, row, col, cx));
+        }
         // A board that keeps changes as they are made has nothing to save.
         let save = |this: &Self, cx: &mut Context<Self>| (!board.stored).then(|| this.save_button("performance", cx));
         if count == 0 {
@@ -797,7 +926,7 @@ impl AppView {
     }
 
     /// − value + for one of the backlight's numbers.
-    fn light_stepper(&self, id: &'static str, now: u32, step: u32, most: u32, set: fn(&mut Lights, u32), cx: &mut Context<Self>) -> Div {
+    fn light_stepper(&self, id: &'static str, now: u32, step: u32, bounds: (u32, u32), set: fn(&mut Lights, u32), cx: &mut Context<Self>) -> Div {
         let fg = cx.theme().foreground;
         let nudge = |label: &'static str, to: u32, cx: &mut Context<Self>| {
             self.chip(format!("kb-{id}-{label}"), label.to_string(), false, cx, move |this, cx| {
@@ -808,9 +937,9 @@ impl AppView {
         };
         segmented(cx)
             .items_center()
-            .child(nudge("−", now.saturating_sub(step), cx))
+            .child(nudge("−", now.saturating_sub(step).max(bounds.0), cx))
             .child(div().min_w(px(56.)).text_center().text_sm().text_color(fg).child(now.to_string()))
-            .child(nudge("+", (now + step).min(most), cx))
+            .child(nudge("+", now.saturating_add(step).min(bounds.1), cx))
     }
 
     /// Makes the colour picker of a keyboard that takes any colour. It needs
@@ -873,7 +1002,7 @@ impl AppView {
                 this.set_lights(|l| l.on = on, cx)
             }));
         }
-        let mut effects = segmented(cx);
+        let mut effects = segmented(cx).flex_wrap();
         for effect in &lights.effects {
             let value = effect.value;
             effects = effects.child(self.chip(
@@ -891,11 +1020,11 @@ impl AppView {
             .child(super::device_page::divider(cx))
             .child(div().flex().flex_col().gap_2().child(div().text_sm().text_color(fg).child("Effect")).child(effects))
             .child(super::device_page::divider(cx))
-            .child(row("Brightness", self.light_stepper("brightness", lights.brightness, 10, 100, |l, v| l.brightness = v, cx)));
+            .child(row("Brightness", self.light_stepper("brightness", lights.brightness, lights.brightness_step, (lights.brightness_min, lights.brightness_max), |l, v| l.brightness = v, cx)));
         if current.is_some_and(|e| e.speed) {
             card = card
                 .child(super::device_page::divider(cx))
-                .child(row("Speed", self.light_stepper("speed", lights.speed, 1, lights.speed_max, |l, v| l.speed = v, cx)));
+                .child(row("Speed", self.light_stepper("speed", lights.speed, 1, (lights.speed_min, lights.speed_max), |l, v| l.speed = v, cx)));
         }
         if let Some(names) = current.and_then(|e| e.directions.as_ref()) {
             let mut directions = segmented(cx);
@@ -921,7 +1050,9 @@ impl AppView {
                     move |this, cx| this.set_lights(|l| l.rainbow = rainbow, cx),
                 ));
             }
-            card = card.child(super::device_page::divider(cx)).child(row("Colour", mode));
+            if lights.multi_colour {
+                card = card.child(super::device_page::divider(cx)).child(row("Colour", mode));
+            }
             if let (false, Some((state, _))) = (lights.rainbow, &self.keyboard.colour) {
                 card = card.child(row("Pick the colour", div().child(ColorPicker::new(state))));
             }
@@ -929,10 +1060,19 @@ impl AppView {
         let note = div()
             .text_xs()
             .text_color(cx.theme().muted_foreground)
-            .child("Changes work at once and stay on the keyboard.");
+            .child(if lights.save_colours { "Per-key colours take effect immediately. Save them to retain them after unplugging the keyboard." } else { "Changes work at once and stay on the keyboard." });
         let mut page = div().flex().flex_col().gap_3().child(card).child(note);
         if let Some(board) = &self.keyboard.colours {
             page = page.child(self.render_key_paint(board, cx));
+            if lights.save_colours {
+                page = page.child(Button::new("kb-save-per-key-colours").compact().label("Save per-key colours")
+                    .disabled(self.keyboard.busy).on_click(cx.listener(|this, _, _, cx| {
+                        this.keyboard_run("saveColours", json!({}), cx, |v, _, cx| {
+                            v.show_toast("Per-key colours saved.", false, cx);
+                            Ok(())
+                        });
+                    })));
+            }
         }
         page
     }
@@ -1006,9 +1146,9 @@ impl AppView {
                 this.set_lights(|l| l.on = on, cx)
             }));
         }
-        let effect = self.light_stepper("effect", lights.effect, 1, 255, |l, v| l.effect = v, cx);
-        let brightness = self.light_stepper("brightness", lights.brightness, 10, 100, |l, v| l.brightness = v, cx);
-        let speed = self.light_stepper("speed", lights.speed, 10, 100, |l, v| l.speed = v, cx);
+        let effect = self.light_stepper("effect", lights.effect, 1, (0, 255), |l, v| l.effect = v, cx);
+        let brightness = self.light_stepper("brightness", lights.brightness, 10, (0, 100), |l, v| l.brightness = v, cx);
+        let speed = self.light_stepper("speed", lights.speed, 10, (0, 100), |l, v| l.speed = v, cx);
         let mut colours = h_flex().gap_2();
         for (i, [r, g, b]) in lights.palette.iter().copied().enumerate() {
             let chosen = lights.colour == i as u32;
@@ -1054,7 +1194,7 @@ mod tests {
     #[test]
     fn a_selection_shows_a_value_only_when_it_agrees() {
         let key = |col: u8, travel: f64| Key { col, actuation: Some(BTreeMap::from([("travel".to_string(), travel)])), ..Default::default() };
-        let board = Board { layer: 0, layers: 4, width: 15.0, keys: vec![key(0, 1.5), key(1, 1.5), key(2, 0.4)], categories: Vec::new(), fields: Vec::new(), modes: Vec::new(), layer_names: Vec::new(), stored: false };
+        let board = Board { layer: 0, layers: 4, width: 15.0, keys: vec![key(0, 1.5), key(1, 1.5), key(2, 0.4)], categories: Vec::new(), fields: Vec::new(), modes: Vec::new(), layer_names: Vec::new(), stored: false, live_travel: false };
         let mut panel = KeyboardPanel { board: Some(board), selected: BTreeSet::from([(0, 0), (0, 1)]), ..Default::default() };
         assert_eq!(panel.shared("travel"), Some(1.5));
         panel.selected.insert((0, 2));

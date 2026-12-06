@@ -16,6 +16,10 @@ import { SUPPORTED_HID_FILTERS } from "@openmouse/keyboard-protocol/drivers/vend
 import { listHidInterfaces, TauriHidDevice, type HidInterfaceInfo } from "./native-hid/tauri-hid-device";
 import { isHidBusyError, withHidOpenLock } from "./native-hid/hid-open-lock";
 import { isLogitechKeyboardControl, logitechKeyboardSections, writeLogitechKeyboard } from "./keyboard-logitech";
+import { isMad60, Mad60Client } from "./keyboard-mad60-device";
+import { checkMad60, mad60Control, mad60Features, mad60Op, mad60Tabs } from "./keyboard-mad60";
+import { mad60MacroOp } from "./keyboard-mad60-macros";
+import { mad60Calibrating } from "./keyboard-mad60-calibration";
 
 type KeyboardInterface = HidInterfaceInfo & { receiverKey?: string };
 
@@ -105,7 +109,10 @@ export async function listKeyboards(taken: Set<string>, previous: ReadonlyMap<st
       continue;
     }
     const driver = driverFor(info);
-    if (driver) found.push({ info, brands: [driver.brand], kind: "keyboard" });
+    if (driver) {
+      const mad = driver.brand === "ATK" && isMad60(info);
+      found.push({ info: mad ? { ...info, productString: "MADLIONS MAD60 HE" } : info, brands: [mad ? "MADLIONS" : driver.brand], kind: "keyboard" });
+    }
   }
   return found;
 }
@@ -115,12 +122,15 @@ async function withKeyboard<T>(info: KeyboardInterface, work: (client: any, bran
   return new Promise<T>((resolve, reject) => {
     withHidOpenLock(info.receiverKey ?? info.key, async () => {
       const driver = driverFor(info);
-      const client = driver?.create(deviceFor(info)) as any;
+      const mad = driver?.brand === "ATK" && isMad60(info);
+      const client = mad ? new Mad60Client(deviceFor(info) as unknown as HIDDevice) : driver?.create(deviceFor(info)) as any;
       if (!driver || !client) throw new Error("No keyboard driver claims this device.");
-      const timer = setTimeout(() => reject(new Error("The keyboard took too long to answer.")), READ_TIMEOUT_MS);
+      // MAD60 file operations can span hundreds of bounded HID exchanges.
+      const timer = mad ? undefined : setTimeout(() => reject(new Error("The keyboard took too long to answer.")), READ_TIMEOUT_MS);
       try {
         await client.open();
-        return await work(client, driver.brand);
+        if (mad) await checkMad60(client);
+        return await work(client, mad ? "MADLIONS" : driver.brand);
       } finally {
         clearTimeout(timer);
         if (!client.keepOpen) await client.close().catch(() => undefined);
@@ -168,7 +178,7 @@ export function describeKeyboard(key: string, brand: string, status: any) {
     status: {
       ...status,
       firmware: version ? [version] : status.firmware ?? [],
-      keyboardFeatures: brand === "Wuque Studio" ? WUQUE_FEATURES : brand === "VIA" ? VIA_FEATURES : brand === "MCHOSE" ? MCHOSE_FEATURES : null,
+      keyboardFeatures: brand === "MADLIONS" ? mad60Features : brand === "Wuque Studio" ? WUQUE_FEATURES : brand === "VIA" ? VIA_FEATURES : brand === "MCHOSE" ? MCHOSE_FEATURES : null,
     },
     controls: null,
     tabs: {
@@ -181,9 +191,16 @@ export function describeKeyboard(key: string, brand: string, status: any) {
   };
 }
 
+async function mad60Readout(client: any, key: string, status: any) {
+  const readout = describeKeyboard(key, "MADLIONS", { ...status, brand: "MADLIONS", ui: { ...status.ui, settingsReady: true } });
+  const tabs = await mad60Tabs(client, status);
+  return { ...readout, tabs: { ...readout.tabs, macros: tabs.macros, advanced: [...tabs.advanced, ...readout.tabs.advanced] } };
+}
+
 export async function connectKeyboard(info: KeyboardInterface) {
   return withKeyboard(info, async (client, brand) => {
     const status = await client.readStatus();
+    if (brand === "MADLIONS") return mad60Readout(client, info.key, status);
     const rates = status.logitech ?? await polling(client);
     const sections = status.logitech?.onboardMemory
       ? await logitechKeyboardSections(client, info.key, status.logitech)
@@ -207,6 +224,10 @@ export async function connectKeyboard(info: KeyboardInterface) {
 
 export async function keyboardMacroOp(info: HidInterfaceInfo, op: string, args: any): Promise<unknown> {
   return withKeyboard(info, async (client, brand) => {
+    if (brand === "MADLIONS") {
+      if (op !== "read" && mad60Calibrating()) throw new Error("Finish keyboard calibration first.");
+      return mad60MacroOp(client, op, args);
+    }
     if (brand !== "VIA") throw new Error("This keyboard has no macros the app can edit.");
     return viaMacroOp(client, op, args);
   });
@@ -215,6 +236,7 @@ export async function keyboardMacroOp(info: HidInterfaceInfo, op: string, args: 
 /** Keys, actuation and lighting, where this app can change them. */
 export async function keyboardOp(info: HidInterfaceInfo, op: string, args: any): Promise<unknown> {
   return withKeyboard(info, async (client, brand) => {
+    if (brand === "MADLIONS") return mad60Op(client, op, args);
     if (brand === "VIA") return viaOp(client, info, op, args);
     if (brand === "Wuque Studio") return wuqueOp(client, op, args);
     if (brand === "MCHOSE") return mchoseOp(client, op, args);
@@ -224,6 +246,12 @@ export async function keyboardOp(info: HidInterfaceInfo, op: string, args: any):
 
 /** Writes a keyboard setting and resolves to what the board then reports. */
 export async function writeKeyboard(info: KeyboardInterface, action: string, value: unknown): Promise<unknown> {
+  if (isMad60(info)) return withKeyboard(info, async (client, brand) => {
+    if (brand !== "MADLIONS") throw new Error("The MAD60 configuration interface is unavailable.");
+    const file = await mad60Control(client, action, value);
+    if (file !== null) return file;
+    return { tabs: (await mad60Readout(client, info.key, await client.readStatus())).tabs };
+  });
   if (isLogitechKeyboardControl(action)) {
     return withKeyboard(info, async (client, brand) => {
       if (brand !== "Logitech") throw new Error("This control requires a Logitech keyboard.");
