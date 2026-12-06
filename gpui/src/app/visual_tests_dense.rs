@@ -2,6 +2,8 @@
 use super::*;
 
 thread_local! {
+    pub(in crate::app) static PROFILE_TITLE: std::cell::Cell<Option<Bounds<Pixels>>> =
+        const { std::cell::Cell::new(None) };
     pub(in crate::app) static DPI_ROW: std::cell::Cell<Option<(Bounds<Pixels>, Bounds<Pixels>)>> =
         const { std::cell::Cell::new(None) };
 }
@@ -51,6 +53,7 @@ pub(super) async fn review(
         for (screen, page, tile, tab) in [
             ("mouse", Page::Overview, Some(0), DeviceTab::Overview),
             ("games", Page::Games, None, DeviceTab::Overview),
+            ("short-profile", Page::Games, None, DeviceTab::Performance),
             ("profile", Page::Games, None, DeviceTab::Performance),
             ("actuation", Page::Overview, Some(1), DeviceTab::Actuation),
             ("keys", Page::Overview, Some(1), DeviceTab::Keys),
@@ -62,16 +65,27 @@ pub(super) async fn review(
         ] {
             if width == 1100. && screen != "mouse" { continue; }
             DPI_ROW.set(None);
+            PROFILE_TITLE.set(None);
             view.update(cx, |app, cx| {
                 app.devices.selected = tile.unwrap_or(0);
                 app.devices.open = tile.map(|index| app.devices.tiles[index].key.clone());
                 app.devices.tab = tab;
-                app.profile_editor = (screen == "profile").then(|| GAME.into());
+                app.profile_editor = match screen {
+                    "profile" => Some(GAME.into()),
+                    "short-profile" => Some("deadlock".into()),
+                    _ => None,
+                };
                 app.profile_device = app.profile_editor.as_ref().map(|_| MOUSE.into());
                 app.set_page(page, cx);
                 cx.notify();
             });
             still(hwnd, out.join(format!("{language}-{width}-{screen}.png")), cx).await?;
+            if matches!(screen, "profile" | "short-profile") {
+                let bounds = PROFILE_TITLE.get().context("game title was not drawn")?;
+                let max_height = if screen == "short-profile" { px(44.) } else { px(120.) };
+                ensure!(bounds.size.width >= px(235.) && bounds.size.height <= max_height,
+                    "{language} {width} {screen}: unreadable game title {bounds:?}");
+            }
             if screen == "settings" {
                 for (section, delta) in [("notifications", -950.), ("end", -3000.)] {
                     cx.update_window(handle, |_, window, cx| {

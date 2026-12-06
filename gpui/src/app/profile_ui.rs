@@ -577,6 +577,7 @@ impl AppView {
         });
 
         let mut toolbar = h_flex()
+            .flex_none()
             .gap_2p5()
             .items_center()
             .flex_wrap()
@@ -646,6 +647,27 @@ impl AppView {
             );
         }
 
+        let title = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .gap_0p5()
+            .child(self.render_profile_title(game_id, name, cx))
+            .child(
+                h_flex().min_w_0().gap_2().flex_wrap()
+                    .when_some(live, |row, state| row.child(
+                        h_flex().gap_1p5()
+                            .child(div().size(px(6.)).rounded_full().bg(cx.theme().success))
+                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(fg).child(ui_text(state))),
+                    ))
+                    .child(div().text_xs().text_color(muted).truncate().child(ui_text(subtitle))),
+            );
+        #[cfg(all(test, windows))]
+        let title = title.on_children_prepainted(|children, _, _| {
+            super::visual_tests::dense::PROFILE_TITLE.set(children.first().copied());
+        });
+
         let header = h_flex()
             .gap_3()
             .flex_none()
@@ -657,6 +679,8 @@ impl AppView {
             .justify_between()
             .child(
                 h_flex()
+                    .flex_grow(1.)
+                    .flex_basis(rems(27.))
                     .gap_3()
                     .items_center()
                     .min_w_0()
@@ -675,23 +699,7 @@ impl AppView {
                             })),
                     )
                     .children(art)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .min_w_0()
-                            .gap_0p5()
-                            .child(self.render_profile_title(game_id, name, cx))
-                            .child(
-                                h_flex().min_w_0().gap_2().flex_wrap()
-                                    .when_some(live, |row, state| row.child(
-                                        h_flex().gap_1p5()
-                                            .child(div().size(px(6.)).rounded_full().bg(cx.theme().success))
-                                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(fg).child(ui_text(state))),
-                                    ))
-                                    .child(div().text_xs().text_color(muted).truncate().child(ui_text(subtitle))),
-                            ),
-                    ),
+                    .child(title),
             )
             .when(has_toolbar, |row| row.child(toolbar));
 
