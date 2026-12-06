@@ -297,7 +297,7 @@ impl AppView {
                     .rounded_md()
                     .bg(Hsla { a: 0.08, ..fg })
                     .text_xs()
-                    .child(crate::ui_format!("{arrow} {} · {} ms", "{arrow} {} · {} мс", step.key, step.delay))
+                    .child(crate::ui_format!("{arrow} {} · {} ms", "{arrow} {} · {} мс", if step.key.starts_with("Mouse ") { crate::i18n::tr(&step.key) } else { step.key.clone() }, step.delay))
                     .when(event_editor, |row| row.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
                         this.macros.end_capture(most);
                         this.macros.edit_event(index, window, cx);
