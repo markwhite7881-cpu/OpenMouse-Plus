@@ -7,7 +7,9 @@ use crate::turnscale_import::Calibration;
 use gpui_kit::component::input::{Input, InputEvent};
 use std::sync::Arc;
 
+mod background;
 mod learning;
+pub(super) use background::BackgroundMatch;
 pub(super) use learning::MatchPage;
 
 const SOURCES: [(&str, &str); 3] = [
@@ -109,6 +111,28 @@ struct Match {
     dpi: f64,
     requested: f64,
     achieved: f64,
+}
+
+impl Match {
+    fn profile(
+        &self,
+        mut profile: crate::profiles::GameProfile,
+        readout: &DeviceReadout,
+        unlinked_axes: bool,
+        gain: Option<f64>,
+    ) -> crate::profiles::GameProfile {
+        // Preserve explicit Y overrides. A new profile also inherits an
+        // independently configured hardware Y when replacing only X.
+        if readout.separate_axes && profile.dpi_y.is_none() && profile.dpi.is_none() {
+            profile.dpi_y = readout.dpi_y.filter(|y| {
+                unlinked_axes || readout.dpi.is_some_and(|x| (*y - x).abs() >= 0.5)
+            });
+        }
+        profile.dpi = Some(self.dpi);
+        profile.turnscale_gain = gain;
+        profile.auto_apply = true;
+        profile
+    }
 }
 
 impl MatchEditor {
@@ -440,35 +464,26 @@ impl AppView {
             return;
         }
         let x = result.dpi;
-        let saved_y = profile.as_ref().and_then(|p| p.dpi_y);
-        // An explicit profile Y remains independent. For a new profile inherit
-        // the current Y if the hardware already has independent axis values.
-        let y = if readout.separate_axes {
-            saved_y.or_else(|| {
-                let live_y = readout.dpi_y?;
-                let has_x_override = profile.as_ref().is_some_and(|p| p.dpi.is_some());
-                let has_split = readout.dpi.is_some_and(|x| (live_y - x).abs() >= 0.5);
-                (!has_x_override && (has_split || self.devices.unlinked_axes)).then_some(live_y)
-            })
-        } else {
-            saved_y
-        };
+        let updated = result.profile(profile.unwrap_or_default(), readout, self.devices.unlinked_axes, gain);
+        let page_is_target = self.turnscale_page.as_ref().is_some_and(|page| page.is_target(target));
         if let Err(error) = self.try_edit_profile(
             game,
             device,
-            |p| {
-                p.dpi = Some(x);
-                p.dpi_y = y;
-                p.turnscale_gain = gain;
-                p.auto_apply = true;
-            },
+            |p| *p = updated,
             cx,
         ) {
-            self.match_notice(format!("Could not save the DPI profile: {error}"), true, cx);
+            let message = format!("Could not save the DPI profile: {error}");
+            if page_is_target {
+                self.match_notice(message, true, cx);
+            } else {
+                self.show_toast(message, true, cx);
+            }
             return;
         }
-        let reference_error = self.save_reference(result.requested).err();
-        self.turnscale = None;
+        let reference_error = self.save_reference(result.requested, cx).err();
+        if self.turnscale.as_ref().is_some_and(|editor| &editor.target == target) {
+            self.turnscale = None;
+        }
         let applying = gain.is_some() && self.apply_learned_profile(game, device, cx);
         let game_name = self.game_name(game);
         let mut saved = format!("Saved {x:.0} DPI · {:.2} cm/360°.", result.achieved);
@@ -479,12 +494,18 @@ impl AppView {
             saved.push_str(&format!(" Could not save the default reference: {error}"));
         }
         let text = if applying {
-            self.track_live_match(saved.clone());
+            if page_is_target {
+                self.track_live_match(saved.clone());
+            }
             format!("{saved} Applying to {game_name}.")
         } else {
             format!("{saved} The profile will apply on the next launch of {game_name}.")
         };
-        self.match_notice(text, reference_error.is_some(), cx);
+        if page_is_target {
+            self.match_notice(text, reference_error.is_some(), cx);
+        } else {
+            self.show_toast(text, reference_error.is_some(), cx);
+        }
     }
 
     pub(super) fn render_turnscale(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -502,6 +523,9 @@ impl AppView {
                 .child(div().w_full().text_xs().text_color(muted)
                     .child("Match the distance your mouse travels for a full turn.")),
         );
+        if cfg!(windows) {
+            card = self.render_background_reference(card, cx);
+        }
         let Some(target) = self.editing_profile() else {
             return card.into_any_element();
         };

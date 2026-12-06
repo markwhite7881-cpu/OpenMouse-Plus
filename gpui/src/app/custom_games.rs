@@ -56,14 +56,7 @@ impl AppView {
                 if let Some(name) = name.and_then(custom::clean_name) {
                     entry.name = name;
                 }
-                keep_icon(path, &entry.id);
-                let mut entries = custom::load();
-                entries.push(entry.clone());
-                if !self.save_custom_games(&entries, cx) {
-                    return;
-                }
-                self.games.push(entry.to_game());
-                self.restart_game_watcher(cx);
+                if !self.register_game_entry(path, &entry, false, cx) { return; }
                 // Straight to its profile: that is why it was added.
                 self.open_profile(&entry.id, cx);
             }
@@ -75,6 +68,39 @@ impl AppView {
                 let wanted = if cfg!(windows) { "an .exe file" } else { "an app" };
                 self.show_toast(format!("Choose {wanted}."), true, cx);
             }
+        }
+    }
+
+    fn register_game_entry(&mut self, path: &std::path::Path, entry: &custom::Entry, running: bool, cx: &mut Context<Self>) -> bool {
+        let mut entries = custom::load();
+        entries.push(entry.clone());
+        if !self.save_custom_games(&entries, cx) { return false; }
+        keep_icon(path, &entry.id);
+        let mut game = entry.to_game();
+        game.running = running;
+        self.games.push(game);
+        self.restart_game_watcher(cx);
+        cx.notify();
+        true
+    }
+
+    /// Register an observed game without navigating away from the current UI.
+    pub(super) fn register_discovered_game(&mut self, path: &std::path::Path, cx: &mut Context<Self>) -> Option<String> {
+        match custom::discovered_entry(path, &self.games) {
+            Ok(entry) => self.register_game_entry(path, &entry, true, cx).then_some(entry.id),
+            Err(AddError::AlreadyListed(id)) => Some(id),
+            Err(AddError::NotAProgram) => None,
+        }
+    }
+
+    pub(super) fn foreground_match_running(&mut self, game: &str, cx: &mut Context<Self>) {
+        if self.games.iter().any(|g| g.id == game && !g.running) {
+            let update = crate::game_watcher::GameUpdate {
+                id: game.to_owned(), installed: None, running: Some(true),
+            };
+            self.apply_game_updates(&[update], cx);
+            // Seed the watcher with this edge so even a very short game produces a close event.
+            self.restart_game_watcher(cx);
         }
     }
 

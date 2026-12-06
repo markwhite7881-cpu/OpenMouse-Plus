@@ -8,6 +8,7 @@
 use serde::{Deserialize, Serialize};
 
 pub mod custom;
+pub mod foreground;
 mod install_scan;
 #[cfg(windows)]
 pub(crate) use install_scan::steam_client_roots;

@@ -173,7 +173,7 @@ impl RunningTracker {
             // avoids macOS's truncated process names for long game executables.
             let name = process
                 .exe()
-                .and_then(|path| path.file_name())
+                .map(|path| path.as_os_str())
                 .unwrap_or_else(|| process.name());
             if let Some(name) = name.to_str() {
                 self.matches.observe(name);
@@ -199,6 +199,7 @@ struct ProcessMatches {
     game_ids: Vec<String>,
     executables: HashMap<String, Vec<usize>>,
     running: Vec<bool>,
+    pinned: HashMap<String, Vec<(String, usize)>>,
     next_running: Vec<bool>,
     name_buffer: String,
 }
@@ -206,12 +207,17 @@ struct ProcessMatches {
 impl ProcessMatches {
     fn new(catalog: Vec<Game>, macos: bool) -> Self {
         let mut executables: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut pinned: HashMap<String, Vec<(String, usize)>> = HashMap::new();
         let mut game_ids = Vec::with_capacity(catalog.len());
         let running: Vec<bool> = catalog.iter().map(|game| game.running).collect();
         for (index, game) in catalog.into_iter().enumerate() {
             for executable in game.executables {
                 let name = executable_basename(&executable).to_ascii_lowercase();
                 if name.is_empty() {
+                    continue;
+                }
+                if game.custom && crate::games::custom::is_pinned_executable(&executable) {
+                    pinned.entry(name).or_default().push((crate::games::custom::path_key(&executable), index));
                     continue;
                 }
                 if macos {
@@ -238,6 +244,7 @@ impl ProcessMatches {
         Self {
             game_ids,
             executables,
+            pinned,
             running,
             next_running: vec![false; count],
             name_buffer: String::new(),
@@ -253,6 +260,12 @@ impl ProcessMatches {
         self.name_buffer.clear();
         self.name_buffer.push_str(executable_basename(name));
         self.name_buffer.make_ascii_lowercase();
+        if let Some(paths) = self.pinned.get(self.name_buffer.as_str()) {
+            let observed = crate::games::custom::path_key(name);
+            for (path, index) in paths {
+                if path == &observed { self.next_running[*index] = true; }
+            }
+        }
         if let Some(indices) = self.executables.get(self.name_buffer.as_str()) {
             for &index in indices {
                 self.next_running[index] = true;
@@ -402,6 +415,16 @@ mod tests {
         assert!(!catalog[0].running);
         assert!(poll(&mut matcher, &[]).is_empty());
         assert!(apply_updates(&mut catalog, &poll(&mut matcher, &["cs2"])));
+    }
+
+    #[test]
+    fn auto_discovered_game_only_runs_for_its_original_path() {
+        let mut scoped = game("first", r"C:\Library\First\Game.exe");
+        scoped.custom = true;
+        let mut matcher = ProcessMatches::new(vec![scoped], false);
+        assert!(poll(&mut matcher, &[r"C:\Library\Other\Game.exe", "Game.exe"]).is_empty());
+        assert_eq!(poll(&mut matcher, &[r"c:/library/first/Game.exe"])[0].running, Some(true));
+        assert_eq!(poll(&mut matcher, &[r"C:\Other\Game.exe"])[0].running, Some(false));
     }
 
     #[test]

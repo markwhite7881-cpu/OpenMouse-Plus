@@ -148,6 +148,10 @@ pub(in crate::app) struct MatchPage {
 }
 
 impl MatchPage {
+    pub(super) fn is_target(&self, target: &(String, String)) -> bool {
+        &self.target == target
+    }
+
     #[cfg(all(test, windows))]
     pub(in crate::app) fn visual_fixture(target: (String, String)) -> Self {
         Self {
@@ -185,6 +189,41 @@ impl MatchPage {
 }
 
 impl AppView {
+    pub(super) fn render_background_reference(
+        &self,
+        card: Div,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let Some((game, device)) = &self.settings.turnscale_auto_reference else {
+            return card;
+        };
+        let mouse = self.devices.tiles.iter().find(|tile| &tile.key == device)
+            .map(|tile| tile.name.as_str())
+            .or_else(|| self.settings.known_devices.get(device).map(|known| known.name.as_str()))
+            .unwrap_or(device);
+        card.child(h_flex().w_full().gap_2().flex_wrap()
+            .child(div().text_sm().child(format!(
+                "Background matching is on for {mouse}. Reference: {}.", self.game_name(game)
+            )))
+            .child(Button::new("turnscale-disable-background")
+                .compact()
+                .label("Turn off")
+                .on_click(cx.listener(|this, _, _, cx| this.turn_off_background_matching(cx)))))
+    }
+
+    fn turn_off_background_matching(&mut self, cx: &mut Context<Self>) {
+        if let Err(error) = self.persist_reference(self.settings.turnscale_reference_cm, None, cx) {
+            self.match_notice(format!("Could not turn off background matching: {error}"), true, cx);
+            return;
+        }
+        if let Some(page) = self.turnscale_page.as_mut().filter(|page| {
+            page.job.as_ref().is_some_and(|job| matches!(job.purpose, Purpose::Reference { .. }))
+        }) {
+            page.stop("Reference learning cancelled.");
+        }
+        self.match_notice("Background matching is off.".into(), false, cx);
+    }
+
     pub(super) fn render_auto_match(
         &self,
         mut card: Div,
@@ -237,6 +276,9 @@ impl AppView {
         if let Some(notice) = &page.notice {
             card = card.child(match_status(notice.clone(), cx));
         }
+        if self.settings.turnscale_auto_reference.is_none() {
+            card = card.child(note("Background matching is off. Select “Use this game as reference” to automatically match other games on this mouse.".into()));
+        }
         let selected = self.selected_reference(target, readout, cx);
         let gain = profile
             .and_then(|p| p.turnscale_gain)
@@ -247,10 +289,6 @@ impl AppView {
             metrics = metrics.child(match_metric(label, format!("{requested:.2}"), "cm/360°", cx));
         } else if page.sources.is_none() {
             card = card.child(note("Reading saved reference games…".into()));
-        } else {
-            card = card.child(match_status(
-                "To set your reference, open the game profile with your preferred sensitivity and select “Use this game as reference”.", cx,
-            ));
         }
         let verified_dpi = readout.dpi.filter(|_| readout.values_verified);
         if let Some(dpi) = verified_dpi {
@@ -541,15 +579,31 @@ impl AppView {
         }
     }
 
-    pub(super) fn save_reference(&mut self, requested: f64) -> std::io::Result<()> {
+    pub(super) fn save_reference(&mut self, requested: f64, cx: &mut Context<Self>) -> std::io::Result<()> {
         if self.settings.turnscale_reference_cm == Some(requested) {
             return Ok(());
         }
-        let old = self.settings.turnscale_reference_cm.replace(requested);
+        self.persist_reference(Some(requested), None, cx)
+    }
+
+    fn persist_reference(
+        &mut self,
+        cm: Option<f64>,
+        binding: Option<(String, String)>,
+        cx: &mut Context<Self>,
+    ) -> std::io::Result<()> {
+        if self.settings.turnscale_reference_cm == cm && self.settings.turnscale_auto_reference == binding {
+            return Ok(());
+        }
+        let old_cm = std::mem::replace(&mut self.settings.turnscale_reference_cm, cm);
+        let old_binding = std::mem::replace(&mut self.settings.turnscale_auto_reference, binding);
         if let Err(error) = self.settings.try_save() {
-            self.settings.turnscale_reference_cm = old;
+            self.settings.turnscale_reference_cm = old_cm;
+            self.settings.turnscale_auto_reference = old_binding;
             return Err(error);
         }
+        self.cancel_background_match();
+        self.sync_foreground_watch(cx);
         Ok(())
     }
 
@@ -665,6 +719,7 @@ impl AppView {
             Progress(Progress),
             Finished(Result<(f64, Option<f64>), String>),
         }
+        self.cancel_background_match();
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
         let cancel = Arc::new(AtomicBool::new(false));
         let stop = cancel.clone();
@@ -822,14 +877,14 @@ impl AppView {
                     );
                     return;
                 };
-                match self.save_reference(cm) {
+                match self.persist_reference(Some(cm), Some(target.clone()), cx) {
                     Ok(()) => {
                         self.turnscale = None;
                         let game = self.game_name(&target.0);
                         let source = saved_sensitivity
                             .map(|s| format!(" Used saved Steam sensitivity {s}."))
                             .unwrap_or_default();
-                        self.match_notice(format!("Reference saved from {game} at {dpi:.0} DPI · {cm:.2} cm/360°.{source} Open the game you want to match."), false, cx);
+                        self.match_notice(format!("Reference saved from {game} at {dpi:.0} DPI · {cm:.2} cm/360°.{source} Background matching is on for this mouse."), false, cx);
                     }
                     Err(error) => self.match_notice(
                         format!("Could not save the reference: {error}"),
@@ -936,6 +991,9 @@ mod tests {
             Default::default(),
         );
         let mut view = AppView::new();
+        // AppView loads the user's settings. These fixtures start before a reference is chosen.
+        view.settings.turnscale_reference_cm = None;
+        view.settings.turnscale_auto_reference = None;
         view.page = Page::Games;
         view.profile_editor = Some(game.id.clone());
         view.devices.tiles.push(Tile {

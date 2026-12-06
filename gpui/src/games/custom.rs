@@ -1,8 +1,7 @@
-//! Games and apps the user added themselves, so they can have device profiles
-//! too. Like catalog games they are recognised by executable name while running.
+//! Manually added and automatically discovered games outside the catalog.
 //!
 //! Saved in `<config dir>/openmouse/custom-games.json`: a name and an
-//! executable file name for each. No folder paths are kept.
+//! executable for each. Automatically discovered games are bound to their full path.
 
 use std::path::{Path, PathBuf};
 
@@ -119,12 +118,50 @@ pub fn clean_name(name: &str) -> Option<String> {
     (!short.is_empty()).then(|| short.to_string())
 }
 
+/// Only entries created by Windows discovery can contain a full executable path.
+pub(crate) fn is_pinned_executable(executable: &str) -> bool {
+    executable.contains(['/', '\\'])
+}
+
+pub(crate) fn path_key(path: &str) -> String {
+    let normalized = path.replace('/', "\\").to_lowercase();
+    if let Some(rest) = normalized.strip_prefix(r"\\?\unc\") {
+        return format!(r"\\{rest}");
+    }
+    normalized.strip_prefix(r"\\?\").unwrap_or(&normalized).to_owned()
+}
+
+pub(crate) fn matches_discovered_executable(game: &Game, path: &Path) -> bool {
+    let Some(actual) = path.to_str() else { return false };
+    let name = actual.rsplit(['/', '\\']).next().unwrap_or(actual);
+    game.executables.iter().any(|expected| {
+        if game.custom && is_pinned_executable(expected) {
+            path_key(actual) == path_key(expected)
+        } else {
+            if is_pinned_executable(expected) {
+                return path_key(actual).ends_with(&format!(r"\{}", path_key(expected)));
+            }
+            let base = expected.rsplit(['/', '\\']).next().unwrap_or(expected);
+            name.eq_ignore_ascii_case(base)
+        }
+    })
+}
+
+pub(crate) fn discovered_entry(path: &Path, games: &[Game]) -> Result<Entry, AddError> {
+    if !path.is_absolute() { return Err(AddError::NotAProgram); }
+    let mut entry = entry_for(path, games, true)?;
+    entry.executable = path.to_str().ok_or(AddError::NotAProgram)?.to_owned();
+    Ok(entry)
+}
+
 /// A new entry for a picked file. `games` is everything already listed.
 pub fn entry_for(picked: &Path, games: &[Game], windows: bool) -> Result<Entry, AddError> {
     let executable = executable_of(picked, windows).ok_or(AddError::NotAProgram)?;
     let base = |name: &str| name.rsplit(['/', '\\']).next().unwrap_or(name).to_ascii_lowercase();
     let wanted = base(&executable);
-    if let Some(game) = games.iter().find(|g| g.executables.iter().any(|e| base(e) == wanted)) {
+    if let Some(game) = games.iter().find(|game| if windows {
+        matches_discovered_executable(game, picked)
+    } else { game.executables.iter().any(|e| base(e) == wanted) }) {
         return Err(AddError::AlreadyListed(game.id.clone()));
     }
     let slug: String = wanted
@@ -138,6 +175,12 @@ pub fn entry_for(picked: &Path, games: &[Game], windows: bool) -> Result<Entry, 
         id = format!("{ID_PREFIX}{slug}-{next}");
         next += 1;
     }
+    // Avoid creating a name-wide manual rule alongside a path-bound twin.
+    let pinned_twin = windows && games.iter().filter(|g| g.custom).flat_map(|g| &g.executables)
+        .any(|e| is_pinned_executable(e) && base(e) == wanted);
+    let executable = if pinned_twin {
+        picked.to_str().ok_or(AddError::NotAProgram)?.to_owned()
+    } else { executable };
     Ok(Entry { id, name: name_of(picked), executable })
 }
 
@@ -147,6 +190,21 @@ mod tests {
 
     fn entry(path: &str, games: &[Game]) -> Result<Entry, AddError> {
         entry_for(Path::new(path), games, true)
+    }
+
+    #[test]
+    fn discovered_entries_keep_games_with_identical_exe_names_separate() {
+        let base = std::env::temp_dir();
+        let first = base.join("First").join("Game.exe");
+        let other = base.join("Second").join("Game.exe");
+        let entry = discovered_entry(&first, &[]).unwrap();
+        let listed = vec![entry.to_game()];
+        assert!(matches_discovered_executable(&listed[0], &first));
+        assert!(!matches_discovered_executable(&listed[0], &other));
+        assert_eq!(discovered_entry(&first, &listed), Err(AddError::AlreadyListed(entry.id.clone())));
+        let second = discovered_entry(&other, &listed).unwrap();
+        assert_ne!(entry.id, second.id);
+        assert_eq!(second.executable, other.to_str().unwrap());
     }
 
     #[test]

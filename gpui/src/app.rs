@@ -165,6 +165,8 @@ pub struct AppView {
     profile_device: Option<String>,
     turnscale: Option<turnscale_panel::MatchEditor>,
     turnscale_page: Option<turnscale_panel::MatchPage>,
+    background_match: turnscale_panel::BackgroundMatch,
+    foreground_watch: Option<Task<()>>,
     toasts: transient::Toasts,
     /// A risky change waiting for the user's answer.
     confirm: Option<Confirm>,
@@ -324,6 +326,8 @@ impl AppView {
             profile_device: None,
             turnscale: None,
             turnscale_page: None,
+            background_match: Default::default(),
+            foreground_watch: None,
             toasts: transient::Toasts::default(),
             confirm: None,
             name_editor: None,
@@ -407,6 +411,7 @@ impl AppView {
         if view.settings.obs_overlay {
             view.set_obs(true);
         }
+        view.sync_foreground_watch(cx);
         view.watch_active_mouse(cx);
         view
     }
@@ -537,6 +542,8 @@ impl Default for AppView {
             profile_device: None,
             turnscale: None,
             turnscale_page: None,
+            background_match: Default::default(),
+            foreground_watch: None,
             toasts: transient::Toasts::default(),
             confirm: None,
             name_editor: None,
@@ -751,6 +758,27 @@ impl AppView {
     /// Current page, for tests and owners that drive navigation.
     pub fn page(&self) -> Page {
         self.page
+    }
+
+    /// The foreground detector follows the saved reference even while the UI is in the tray.
+    fn sync_foreground_watch(&mut self, cx: &mut Context<Self>) {
+        if !cfg!(windows) || self.settings.turnscale_auto_reference.is_none() {
+            self.foreground_watch = None;
+            self.cancel_background_match();
+            return;
+        }
+        if self.foreground_watch.is_some() { return; }
+        self.foreground_watch = Some(cx.spawn(async move |view, cx| {
+            loop {
+                let candidate = cx.background_executor().spawn(async {
+                    crate::games::foreground::candidate()
+                }).await;
+                if view.update(cx, |app, cx| app.foreground_match_tick(candidate, cx)).is_err() {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+            }
+        }));
     }
 
     /// Switch page programmatically; mirrors sidebar `on_click`.

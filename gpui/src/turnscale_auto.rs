@@ -153,6 +153,16 @@ pub(crate) fn learn(
     executables: &[String],
     device: &str,
     cancel: &AtomicBool,
+    progress: impl FnMut(Progress),
+) -> Result<f64, String> {
+    learn_scoped(executables, device, None, cancel, progress)
+}
+
+pub(crate) fn learn_scoped(
+    executables: &[String],
+    device: &str,
+    foreground_pid: Option<u32>,
+    cancel: &AtomicBool,
     mut progress: impl FnMut(Progress),
 ) -> Result<f64, String> {
     let mut consensus = Consensus::default();
@@ -164,6 +174,7 @@ pub(crate) fn learn(
     let observed = crate::turnscale_capture::observe(
         executables,
         device,
+        foreground_pid,
         cancel,
         |capture| {
             latest.capture = capture;

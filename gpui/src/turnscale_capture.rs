@@ -1,5 +1,5 @@
 //! Pair raw horizontal motion with timed or settled views of the foreground game.
-//! Frames and per-stroke raw counts only live in memory during an explicit session.
+//! Frames and per-stroke raw counts only live in memory during measurement.
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
@@ -20,6 +20,7 @@ pub(crate) use win::{listening, raw_mouse, removed_mouse};
 pub fn observe(
     _exes: &[String],
     _device: &str,
+    _foreground_pid: Option<u32>,
     _cancelled: &AtomicBool,
     _on_status: impl FnMut(CaptureStatus),
     _on_pair: impl FnMut(&[u8], &[u8], i64, Duration, bool) -> bool,
@@ -326,7 +327,7 @@ mod win {
     use super::*;
     use std::ptr::null_mut;
     use std::sync::atomic::Ordering;
-    use std::sync::Mutex;
+    use std::sync::{Condvar, Mutex};
     use std::time::Instant;
     use windows::Win32::UI::HiDpi::{
         SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT,
@@ -357,6 +358,7 @@ mod win {
     const BUTTON_SETTLE: Duration = Duration::from_millis(550);
     static LISTENING: AtomicBool = AtomicBool::new(false);
     static TRACK: Mutex<Option<Track>> = Mutex::new(None);
+    static TRACK_RELEASED: Condvar = Condvar::new();
 
     // Both capture backends use physical client pixels, even when the game
     // is on a monitor with a different display scale than the editor.
@@ -384,6 +386,7 @@ mod win {
 
     struct Track {
         device: String,
+        background: bool,
         handle: Option<usize>,
         window: usize,
         held: u16,
@@ -498,7 +501,7 @@ mod win {
     }
 
     impl Session {
-        fn start(device: &str) -> Result<Self, String> {
+        fn start(device: &str, background: bool, cancelled: &AtomicBool) -> Result<Self, String> {
             if !device.split_once(':').is_some_and(|(vid, pid)| {
                 [vid, pid]
                     .iter()
@@ -511,11 +514,24 @@ mod win {
             let mut lock = TRACK
                 .lock()
                 .map_err(|_| "Raw mouse listener unavailable.")?;
+            // Starting manual learning cancels the foreground worker. Let its
+            // in-flight frame finish and hand over the raw listener.
+            if !background && lock.as_ref().is_some_and(|t| t.background) {
+                lock = TRACK_RELEASED
+                    .wait_timeout_while(lock, Duration::from_secs(2), |t| {
+                        t.as_ref().is_some_and(|t| t.background)
+                    })
+                    .map_err(|_| "Raw mouse listener unavailable.")?.0;
+            }
+            if cancelled.load(Ordering::Acquire) {
+                return Err("Measurement cancelled.".into());
+            }
             if lock.is_some() {
                 return Err("Another measurement is active.".into());
             }
             *lock = Some(Track {
                 device: device.to_ascii_lowercase(),
+                background,
                 handle: None,
                 window: 0,
                 held: 0,
@@ -577,6 +593,7 @@ mod win {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             LISTENING.store(false, Ordering::Release);
             *lock = None;
+            TRACK_RELEASED.notify_all();
         }
     }
 
@@ -809,6 +826,7 @@ mod win {
             ] {
                 let mut track = Track {
                     device: "1234:abcd".into(),
+                    background: false,
                     handle: None,
                     window: 11,
                     held: 0,
@@ -917,6 +935,7 @@ mod win {
     pub fn observe(
         exes: &[String],
         device: &str,
+        foreground_pid: Option<u32>,
         cancelled: &AtomicBool,
         mut on_status: impl FnMut(CaptureStatus),
         mut on_pair: impl FnMut(&[u8], &[u8], i64, Duration, bool) -> bool,
@@ -925,7 +944,7 @@ mod win {
             return Err("This game has no executable to observe.".into());
         }
         let _dpi_context = CaptureDpiContext::enter();
-        let session = Session::start(device)?;
+        let session = Session::start(device, foreground_pid.is_some(), cancelled)?;
         let mut last_poll = Instant::now();
         let deadline = last_poll + Duration::from_secs(15 * 60);
         let mut in_game = Duration::ZERO;
@@ -956,6 +975,9 @@ mod win {
             if front != owner {
                 owner = front;
                 matched = front.0 != 0 && front.1 != 0 && matches_process(front.1, exes);
+            }
+            if foreground_pid.is_some_and(|pid| pid != front.1 || !matched) {
+                return Err("The foreground game changed.".into());
             }
             status.window = matched;
             let flags = (status.window, status.mouse);

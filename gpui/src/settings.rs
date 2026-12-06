@@ -148,6 +148,9 @@ struct StoredSettings {
     low_battery_threshold: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     turnscale_reference_cm: Option<f64>,
+    /// Explicit opt-in, bound to the reference game's id and exact mouse key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    turnscale_auto_reference: Option<(String, String)>,
     /// Check for new releases automatically at startup and every 6 hours.
     #[serde(default = "default_true")]
     auto_check_updates: bool,
@@ -217,6 +220,7 @@ impl Default for StoredSettings {
             low_battery_alert: true,
             low_battery_threshold: default_low_battery_threshold(),
             turnscale_reference_cm: None,
+            turnscale_auto_reference: None,
             auto_check_updates: true,
         }
     }
@@ -268,6 +272,7 @@ pub struct Settings {
     pub low_battery_alert: bool,
     pub low_battery_threshold: u8,
     pub turnscale_reference_cm: Option<f64>,
+    pub turnscale_auto_reference: Option<(String, String)>,
     pub auto_check_updates: bool,
 }
 
@@ -324,6 +329,11 @@ impl Settings {
         let stored: StoredSettings = settings_path()
             .and_then(|path| read_json(&path))
             .unwrap_or_default();
+        Self::from_stored(stored)
+    }
+
+    fn from_stored(stored: StoredSettings) -> Self {
+        let reference_cm = stored.turnscale_reference_cm.filter(|cm| cm.is_finite() && *cm > 0.);
         Self {
             dynamic_hex: stored.dynamic_hex.map(|[r, g, b]| (r, g, b)),
             launch_on_startup: stored.launch_on_startup,
@@ -360,7 +370,10 @@ impl Settings {
             tray_pinned: stored.tray_pinned,
             low_battery_alert: stored.low_battery_alert,
             low_battery_threshold: stored.low_battery_threshold.clamp(5, 50),
-            turnscale_reference_cm: stored.turnscale_reference_cm.filter(|cm| cm.is_finite() && *cm > 0.),
+            turnscale_reference_cm: reference_cm,
+            turnscale_auto_reference: stored.turnscale_auto_reference.filter(|(game, mouse)| {
+                reference_cm.is_some() && !game.trim().is_empty() && !mouse.trim().is_empty()
+            }),
             auto_check_updates: stored.auto_check_updates,
         }
     }
@@ -371,6 +384,10 @@ impl Settings {
 
     pub fn try_save(&self) -> std::io::Result<()> {
         let path = settings_path().ok_or_else(|| std::io::Error::other("No user configuration directory"))?;
+        self.save_to(&path)
+    }
+
+    fn save_to(&self, path: &Path) -> std::io::Result<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -411,9 +428,55 @@ impl Settings {
             low_battery_alert: self.low_battery_alert,
             low_battery_threshold: self.low_battery_threshold,
             turnscale_reference_cm: self.turnscale_reference_cm,
+            turnscale_auto_reference: self.turnscale_auto_reference.clone(),
             auto_check_updates: self.auto_check_updates,
         };
-        write_atomic(&path, &serde_json::to_string_pretty(&stored)?)
+        write_atomic(path, &serde_json::to_string_pretty(&stored)?)
+    }
+}
+
+#[cfg(test)]
+mod turnscale_reference_tests {
+    use super::{read_json, Settings, StoredSettings};
+
+    #[test]
+    fn background_reference_is_opt_in_and_round_trips_with_travel() {
+        let legacy = serde_json::from_str(r#"{"turnscale_reference_cm":38.1}"#).unwrap();
+        let mut settings = Settings::from_stored(legacy);
+        assert_eq!(settings.turnscale_reference_cm, Some(38.1));
+        assert_eq!(settings.turnscale_auto_reference, None);
+
+        let binding = ("counter-strike-2".to_owned(), "046d:c09d".to_owned());
+        let path = std::env::temp_dir().join(format!("openmouse-turnscale-{}.json", std::process::id()));
+        settings.turnscale_auto_reference = Some(binding.clone());
+        settings.save_to(&path).unwrap();
+        let saved = Settings::from_stored(read_json(&path).unwrap());
+        assert_eq!(saved.turnscale_reference_cm, Some(38.1));
+        assert_eq!(saved.turnscale_auto_reference, Some(binding));
+
+        settings.turnscale_auto_reference = None;
+        settings.save_to(&path).unwrap();
+        let disabled = Settings::from_stored(read_json(&path).unwrap());
+        assert_eq!(disabled.turnscale_reference_cm, Some(38.1));
+        assert_eq!(disabled.turnscale_auto_reference, None);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn incomplete_reference_cannot_enable_background_matching() {
+        for (cm, game, device) in [
+            (None, "cs2", "046d:c09d"),
+            (Some(-1.), "cs2", "046d:c09d"),
+            (Some(30.), "", "046d:c09d"),
+            (Some(30.), "cs2", " "),
+        ] {
+            let settings = Settings::from_stored(StoredSettings {
+                turnscale_reference_cm: cm,
+                turnscale_auto_reference: Some((game.into(), device.into())),
+                ..Default::default()
+            });
+            assert_eq!(settings.turnscale_auto_reference, None);
+        }
     }
 }
 
