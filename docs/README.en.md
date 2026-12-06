@@ -1,10 +1,39 @@
 # OpenMouse+
 
-**Keep your mouse travel consistent across games.** Pick a game where your aim feels right. OpenMouse+ then adjusts mouse DPI for other games to match the physical distance you move for a full turn. This also helps if you prefer high desktop DPI and a game's lowest sensitivity still feels too fast.
+**OpenMouse+ is a Windows app for configuring gaming mice and keyboards.** Remap buttons, change polling rates and lighting, and give each game its own device settings. The overview shows connected devices, battery level and active DPI. Sensitivity matching helps keep your mouse travel consistent when you switch games.
 
 **[Download for Windows x64](https://github.com/markwhite7881-cpu/OpenMouse-Plus/releases/latest/download/OpenMouseStudioSetup.exe)** · [Release notes](https://github.com/markwhite7881-cpu/OpenMouse-Plus/releases/latest) · [Русский](../README.md)
 
 ![OpenMouse+ device overview on Windows](showcase/overview.png)
+
+## What you can configure
+
+| Area | What you can do |
+| --- | --- |
+| Mouse | Set DPI steps and polling rate, remap buttons and adjust lighting. Compatible models also offer lift-off distance, surface settings and onboard profiles. |
+| Keyboard | Remap keys, switch layout layers, record macros and adjust lighting. Compatible magnetic keyboards also offer per-key actuation and Rapid Trigger thresholds. |
+| Game profiles | Use one polling rate and lighting preset for a shooter and another for the desktop. Profiles can apply when a game launches and restore your desktop settings when it closes. You can also add a game by selecting its executable. |
+| Sensitivity matching | Pick a familiar game as your reference. The app finds the nearest supported DPI for the next game based on how far you move your mouse for a full turn. |
+| USB map | Trace a mouse or receiver back to its controller, spot intermediate hubs, compare ports and copy a connection report. |
+| Plugins and notifications | Show your mouse, DPI, polling rate and battery on stream with the OBS overlay. Discord Rich Presence can display your mouse and current game. Monitor battery level in the Windows tray and enable low-battery alerts. |
+
+Available controls depend on your model. Look it up under **Supported devices**, then select it in **Overview**. The app is available in English and Russian. [MAD60 HE editor guide](mad60-he.md)
+
+## Interface
+
+Click a screenshot to view the full-size tab. These Windows screenshots show the Russian interface.
+
+| Mouse settings | Keyboard editor |
+| --- | --- |
+| [![DPI and mouse details](showcase/mouse.png)](showcase/mouse.png) | [![Key layout and assignments](showcase/keyboard.png)](showcase/keyboard.png) |
+
+| Games | USB map |
+| --- | --- |
+| [![Game library and profiles](showcase/games.png)](showcase/games.png) | [![Devices, hubs and controllers](showcase/usb.png)](showcase/usb.png) |
+
+| Plugins | Settings |
+| --- | --- |
+| [![OBS overlay and Discord status](showcase/plugins.png)](showcase/plugins.png) | [![Appearance and application settings](showcase/settings.png)](showcase/settings.png) |
 
 ## From Deadlock to another game
 
@@ -17,23 +46,7 @@
 
 If visual matching hasn’t finished, face a scene with recognizable stationary details and turn in both directions. While measurements disagree, the app keeps the current DPI.
 
-## Compatibility
-
-Automatic matching requires a supported mouse with readable and writable DPI. Open **Supported devices** to check your model. The reference describes horizontal hip-fire turns. Camera acceleration, zoom and scenes without visible landmarks can prevent a reliable measurement. In that case your existing DPI stays in place.
-
-You can also add a game's executable manually, configure supported devices and explore your USB topology. The [MAD60 HE guide](mad60-he.md) covers the local keyboard editor.
-
-## Interface
-
-Four views of the Windows app using sample devices and profiles. Click a screenshot for the full-size image. The screenshots show the Russian interface.
-
-| **Games** | **Mouse settings** |
-| --- | --- |
-| [![Installed games and the catalog](showcase/games.png)](showcase/games.png) | [![DPI presets and device details](showcase/mouse.png)](showcase/mouse.png) |
-
-| **USB map** | **Appearance** |
-| --- | --- |
-| [![USB controllers, hubs and devices](showcase/usb.png)](showcase/usb.png) | [![Theme and accent settings](showcase/settings.png)](showcase/settings.png) |
+Automatic matching requires a mouse with readable and writable DPI. The reference describes a horizontal hip-fire turn. Camera acceleration, zoom and scenes without visible landmarks can prevent a reliable measurement.
 
 ## Project
 
