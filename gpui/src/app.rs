@@ -481,6 +481,7 @@ impl AppView {
         self._subscriptions.push(cx.observe_window_activation(window, |this: &mut Self, window, cx| {
             let active = window.is_window_active();
             crate::activity::ACTIVITY.set_active(active);
+            this.prepare_matrix_preview(window, cx);
             if active {
                 this.scan_devices(cx);
             }
@@ -969,6 +970,8 @@ impl Render for AppView {
         self.ensure_device_name_editor(window, cx);
         self.ensure_curve_editor(window, cx);
         self.ensure_receiver_panel(window, cx);
+        self.prepare_keyboard_editor(window, cx);
+        self.prepare_matrix_preview(window, cx);
         self.ensure_keyboard_colour(window, cx);
         self.ensure_key_paint_picker(window, cx);
         self.ensure_travel(window, cx);

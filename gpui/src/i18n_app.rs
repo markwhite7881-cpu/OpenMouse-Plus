@@ -2,6 +2,13 @@
 
 pub(crate) fn lookup(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Press a key on your MAD60 HE or click it on the layout." => "Нажмите клавишу на MAD60 HE или щёлкните по ней на макете.",
+        "Waiting for the keyboard. You can still click a key on the layout." => "Ожидаем ответ клавиатуры. Пока можно нажимать клавиши на макете.",
+        "Preview unavailable for this firmware effect." => "Для этого эффекта прошивки пока нет предпросмотра.",
+        "Select a key. Hold Ctrl to select several. Values are in millimetres." => "Выберите клавишу. Для выбора нескольких удерживайте Ctrl. На клавишах указан порог в миллиметрах.",
+        "Search key or action" => "Найти клавишу или действие",
+        "No matching assignments" => "Назначений с таким названием нет",
+        "Preview press" => "Показать нажатие",
         "Razer HID protocol research and device catalog" => "Исследование протокола HID и каталог устройств Razer",
         "Logitech HID++ receiver and feature documentation" => "Документация по приёмникам и функциям Logitech HID++",
         "Cross-vendor gaming mouse protocol references" => "Справочные материалы по протоколам игровых мышей разных производителей",

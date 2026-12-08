@@ -22,6 +22,13 @@ fn reads_the_native_editors_and_exports_the_connected_keyboard() {
     }
     let lighting=ask("lighting", json!({}));
     assert!(lighting["effects"].as_array().is_some_and(|e| !e.is_empty()));
+    // A held sampling handle must be reusable and must yield to the normal editor.
+    let start = std::time::Instant::now();
+    for _ in 0..24 {
+        let rows: [u16; 5] = serde_json::from_value(ask("switchMatrix", Value::Null)).unwrap();
+        assert!(rows.iter().all(|row| row & !0x3fff == 0));
+    }
+    eprintln!("24 physical matrix reads in {:?}", start.elapsed());
     let colours=ask("keyColours", json!({}));
     assert_eq!(colours["keys"].as_array().unwrap().len(),61);
     for slot in 0..16 {

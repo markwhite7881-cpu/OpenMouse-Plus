@@ -177,3 +177,12 @@ test("profile validation precedes I/O and full restore preserves unused slots", 
   assert.equal(client.travel[1], 99);
   assert.equal(client.rapid[40 * 5], 0xa8);
 });
+
+test("live matrix reads simultaneous physical switches with big-endian rows", async () => {
+  const client = { async madCommand(header) {
+    assert.deepEqual(header, [2, 3]);
+    return Uint8Array.of(2, 3, 0, 0, 0, 4, 0, 2, 0x20, 0, 0x20, 0x40);
+  }};
+  assert.deepEqual(await mad60KeysOp(client, "switchMatrix", {}), [0, 4, 2, 8192, 8256]);
+  await assert.rejects(mad60KeysOp({ madCommand: async () => Uint8Array.of(2, 3) }, "switchMatrix", {}));
+});

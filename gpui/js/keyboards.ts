@@ -117,20 +117,60 @@ export async function listKeyboards(taken: Set<string>, previous: ReadonlyMap<st
   return found;
 }
 
+// The physical matrix is one short read. Keep its verified handle between
+// samples and serialize editor actions with the in-flight read so a click
+// during a preview never fails just because the sampler held the HID lock.
+let madQueue: Promise<unknown> = Promise.resolve();
+let matrixClient: Mad60Client | undefined;
+let matrixIdle: ReturnType<typeof setTimeout> | undefined;
+function onMadQueue<T>(work: () => Promise<T>): Promise<T> {
+  const next = madQueue.then(work);
+  madQueue = next.catch(() => undefined);
+  return next;
+}
+
+function withMadKeyboard<T>(info: KeyboardInterface, work: (client: Mad60Client, brand: string) => Promise<T>, sampling: boolean): Promise<T> {
+  return onMadQueue(() => withHidOpenLock(info.key, async () => {
+    clearTimeout(matrixIdle);
+    const cached = matrixClient;
+    matrixClient = undefined;
+    const client = cached ?? new Mad60Client(deviceFor(info) as unknown as HIDDevice);
+    try {
+      if (!cached) {
+        await client.open();
+        await checkMad60(client);
+      }
+      const result = await work(client, "MADLIONS");
+      if (sampling) {
+        matrixClient = client;
+        const timer = setTimeout(() => {
+          void onMadQueue(async () => {
+            if (matrixIdle !== timer || matrixClient !== client) return;
+            matrixClient = undefined;
+            await client.close().catch(() => undefined);
+          });
+        }, 200);
+        matrixIdle = timer;
+      }
+      return result;
+    } finally {
+      if (!matrixClient) await client.close().catch(() => undefined);
+    }
+  }));
+}
+
 /** Opens the board, does one thing with its driver, and closes it again. */
-async function withKeyboard<T>(info: KeyboardInterface, work: (client: any, brand: string) => Promise<T>): Promise<T> {
+async function withKeyboard<T>(info: KeyboardInterface, work: (client: any, brand: string) => Promise<T>, sampling = false): Promise<T> {
+  if (isMad60(info)) return withMadKeyboard(info, work, sampling);
   return new Promise<T>((resolve, reject) => {
     withHidOpenLock(info.receiverKey ?? info.key, async () => {
       const driver = driverFor(info);
-      const mad = driver?.brand === "ATK" && isMad60(info);
-      const client = mad ? new Mad60Client(deviceFor(info) as unknown as HIDDevice) : driver?.create(deviceFor(info)) as any;
+      const client = driver?.create(deviceFor(info)) as any;
       if (!driver || !client) throw new Error("No keyboard driver claims this device.");
-      // MAD60 file operations can span hundreds of bounded HID exchanges.
-      const timer = mad ? undefined : setTimeout(() => reject(new Error("The keyboard took too long to answer.")), READ_TIMEOUT_MS);
+      const timer = setTimeout(() => reject(new Error("The keyboard took too long to answer.")), READ_TIMEOUT_MS);
       try {
         await client.open();
-        if (mad) await checkMad60(client);
-        return await work(client, mad ? "MADLIONS" : driver.brand);
+        return await work(client, driver.brand);
       } finally {
         clearTimeout(timer);
         if (!client.keepOpen) await client.close().catch(() => undefined);
@@ -241,7 +281,7 @@ export async function keyboardOp(info: HidInterfaceInfo, op: string, args: any):
     if (brand === "Wuque Studio") return wuqueOp(client, op, args);
     if (brand === "MCHOSE") return mchoseOp(client, op, args);
     throw new Error("This app can't change that on this keyboard yet.");
-  });
+  }, op === "switchMatrix");
 }
 
 /** Writes a keyboard setting and resolves to what the board then reports. */

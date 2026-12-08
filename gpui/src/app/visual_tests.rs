@@ -478,7 +478,10 @@ enum Review {
     Keyboard,
 }
 
-async fn mad60_review(hwnd: usize, view: Entity<AppView>, out: PathBuf, cx: &mut AsyncApp) -> Result<()> {
+async fn mad60_review(hwnd: usize, handle: AnyWindowHandle, view: Entity<AppView>, out: PathBuf, cx: &mut AsyncApp) -> Result<()> {
+    cx.update_window(handle, |_, window, cx| {
+        crate::theme::apply_choice(ThemeChoice::Dark, None, 100., 1., None, Some(window), cx);
+    })?;
     let key = "373b:105d";
     let service = view.update(cx, |app, _| app.hid_service());
     let listed = service.list_candidates().await?.map_err(|error| anyhow!(error))?;
@@ -508,6 +511,46 @@ async fn mad60_review(hwnd: usize, view: Entity<AppView>, out: PathBuf, cx: &mut
         });
         futures_timer::Delay::new(Duration::from_millis(900)).await;
         still(hwnd,out.join(format!("mad60-{}.png",tab.label())),cx).await?;
+        if tab == DeviceTab::Lighting {
+            // Exercise the real board layout without changing any hardware settings.
+            ensure!(view.update(cx, |app, cx| {
+                let ready = app.set_lighting_review_effect(19);
+                cx.notify();
+                ready
+            }), "lighting layout was not read");
+            cx.update_window(handle, |_, window, cx| {
+                window.activate_window();
+                let size = window.viewport_size();
+                window.dispatch_event(PlatformInput::ScrollWheel(ScrollWheelEvent {
+                    position: point(size.width * 0.8, size.height * 0.7),
+                    delta: ScrollDelta::Pixels(point(px(0.), px(1200.))), ..Default::default()
+                }), cx);
+            })?;
+            still(hwnd, out.join("mad60-light-preview.png"), cx).await?;
+            motion_frames(hwnd, out.join("lighting-preview"), 20, cx, |_| {}).await?;
+            view.update(cx, |app,cx| {
+                app.set_lighting_review_effect(39);
+                cx.notify();
+            });
+            still(hwnd, out.join("mad60-reactive-idle.png"), cx).await?;
+            motion_frames(hwnd, out.join("physical-chord"), 20, cx, |cx| {
+                view.update(cx, |app,cx| app.review_matrix_chord(cx));
+            }).await?;
+        }
+        if tab == DeviceTab::Actuation {
+            cx.update_window(handle, |_, window, cx| {
+                let size = window.viewport_size();
+                window.dispatch_event(PlatformInput::ScrollWheel(ScrollWheelEvent {
+                    position: point(size.width * 0.8, size.height * 0.7),
+                    delta: ScrollDelta::Pixels(point(px(0.), px(-460.))), ..Default::default()
+                }), cx);
+            })?;
+            still(hwnd, out.join("mad60-switch.png"), cx).await?;
+            cx.update_window(handle, |_, window, _| window.activate_window())?;
+            motion_frames(hwnd, out.join("switch-press"), 24, cx, |cx| {
+                view.update(cx, |app, cx| app.preview_switch_press(cx));
+            }).await?;
+        }
     }
     Ok(())
 }
@@ -547,7 +590,7 @@ fn run_windows_review(kind: Review) {
                 Review::Dense => dense::review(hwnd, handle, view, output, cx).await,
                 Review::Usb => usb::review(hwnd, handle, view, output, cx).await,
                 Review::App => review(hwnd, handle, view, output, cx).await,
-                Review::Keyboard => mad60_review(hwnd, view, output, cx).await,
+                Review::Keyboard => mad60_review(hwnd, handle, view, output, cx).await,
             };
             completed.replace(Some(capture));
             cx.update(|cx| cx.quit());

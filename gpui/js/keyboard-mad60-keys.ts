@@ -263,6 +263,11 @@ async function setKey(client: Client, { layer, row, col, code }: { layer: number
 export async function mad60KeysOp(client: Client, op: string, args: any): Promise<unknown> {
   switch (op) {
     case "keys": return readKeys(client, args?.layer ?? 0);
+    case "switchMatrix": {
+      // VIA protocol 9: bit 0 is column 0; each 14-column row is big endian.
+      const bytes = await read(client, [2, 3], ROWS.length * 2);
+      return ROWS.map((_, row) => word(bytes, row * 2));
+    }
     case "travel": {
       const { row, col } = args;
       position(row, col);
