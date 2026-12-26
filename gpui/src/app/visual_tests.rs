@@ -12,6 +12,8 @@ use std::time::Instant;
 
 #[path = "visual_tests_dense.rs"]
 pub(super) mod dense;
+#[path = "visual_tests_plus.rs"]
+mod plus;
 
 const MOUSE: &str = "mock:visual-mx-master";
 const GAME: &str = "counter-strike-2";
@@ -76,6 +78,7 @@ fn fixture(cx: &mut Context<AppView>) -> AppView {
         default_name: name.into(),
         brand: brand.into(),
         display_brand: brand.into(),
+        stock_art: Some(dir.join(file)),
         art: Some(LoadedArt {
             path: dir.join(file),
             placement: None,
@@ -104,6 +107,7 @@ fn fixture(cx: &mut Context<AppView>) -> AppView {
             )),
         ),
     ];
+    app.battery.seed_preview(MOUSE);
     app
 }
 
@@ -472,6 +476,7 @@ fn native_mad60_review() {
 }
 
 enum Review {
+    Plus,
     Dense,
     Usb,
     App,
@@ -587,6 +592,7 @@ fn run_windows_review(kind: Review) {
             .unwrap();
         cx.spawn(async move |cx| {
             let capture = match kind {
+                Review::Plus => plus::review(hwnd, handle, view, output, cx).await,
                 Review::Dense => dense::review(hwnd, handle, view, output, cx).await,
                 Review::Usb => usb::review(hwnd, handle, view, output, cx).await,
                 Review::App => review(hwnd, handle, view, output, cx).await,

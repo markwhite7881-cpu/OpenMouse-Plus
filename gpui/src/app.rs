@@ -21,6 +21,7 @@ mod app_picker;
 mod appearance;
 mod ascii;
 mod battery;
+mod mouse_twins;
 mod chrome;
 mod sidebar_motion;
 mod motion_rows;
@@ -38,6 +39,9 @@ mod games_page;
 mod keyboard_panel;
 mod logitech_stages;
 mod macro_panel;
+mod event_macros;
+mod button_map;
+mod host_reapply;
 mod magnetic_panel;
 mod obs_plugin;
 mod overview;
@@ -150,6 +154,11 @@ pub struct AppView {
     games: Vec<Game>,
     /// True while the Games page's manual rescan runs off the UI thread.
     games_scanning: bool,
+    last_install_scan_seq: u64,
+    art_retries: ArtRetryTracker,
+    focused_game: Option<String>,
+    /// In-flight automatic profile writes that have captured the desktop pointer speed.
+    pointer_speed_inflight: Vec<(String, String)>,
     devices: Devices,
     /// Linux `/dev/hidraw*` mouse nodes blocked by permissions (always empty off Linux).
     hid_blocked: Vec<String>,
@@ -168,6 +177,7 @@ pub struct AppView {
     turnscale: Option<turnscale_panel::MatchEditor>,
     turnscale_page: Option<turnscale_panel::MatchPage>,
     background_match: turnscale_panel::BackgroundMatch,
+    verification: Option<turnscale_panel::Verification>,
     foreground_watch: Option<Task<()>>,
     toasts: transient::Toasts,
     /// A risky change waiting for the user's answer.
@@ -181,9 +191,13 @@ pub struct AppView {
     receiver: ReceiverPanel,
     travel: LiveTravel,
     keyboard: keyboard_panel::KeyboardPanel,
+    lent_to_game: std::collections::BTreeMap<String, String>,
+    host_tries: std::collections::HashMap<String, host_reapply::HostTry>,
     macros: macro_panel::MacroEditor,
+    event_macros: event_macros::EventMacros,
     text_controls: text_controls::TextControls,
     battery: battery::BatteryLog,
+    twins: mouse_twins::MouseTwins,
     usb_map: usb_map_page::UsbMapState,
     conflicting_apps: Vec<crate::conflict_apps::ConflictingApp>,
     conflict_alert_dismissed: bool,
@@ -211,6 +225,7 @@ pub struct AppView {
     /// Search box on the Supported devices page, made the first time the page renders.
     support_catalog_open: bool,
     supported_search: Option<(Entity<InputState>, Subscription)>,
+    settings_search: Option<(Entity<InputState>, Subscription)>,
     /// Brand chip picked on the Supported devices page; `None` shows every brand.
     supported_brand: Option<String>,
     /// Device type id picked on the Supported devices page; empty shows the first type.
@@ -246,6 +261,7 @@ pub struct AppView {
     /// Cached ASCII background rows, keyed by their grid dimensions.
     ascii_rows: std::sync::Arc<Vec<ascii::AsciiRow>>,
     ascii_dims: (usize, usize),
+    ascii_cache: Option<ascii::BackdropCache>,
     /// Bumped on every theme change; the ASCII field's animation id carries
     /// it, so each switch replays the entrance.
     theme_seq: u64,
@@ -311,6 +327,10 @@ impl AppView {
             settings,
             games,
             games_scanning: false,
+            last_install_scan_seq: 0,
+            art_retries: ArtRetryTracker::default(),
+            focused_game: None,
+            pointer_speed_inflight: Vec::new(),
             devices: Devices::default(),
             hid_blocked: Vec::new(),
             udev_fix: UdevFix::Idle,
@@ -324,6 +344,7 @@ impl AppView {
             turnscale: None,
             turnscale_page: None,
             background_match: Default::default(),
+            verification: None,
             foreground_watch: None,
             toasts: transient::Toasts::default(),
             confirm: None,
@@ -334,9 +355,13 @@ impl AppView {
             receiver: Default::default(),
             travel: Default::default(),
             keyboard: Default::default(),
+            lent_to_game: Default::default(),
+            host_tries: Default::default(),
             macros: Default::default(),
+            event_macros: Default::default(),
             text_controls: Default::default(),
-            battery: Default::default(),
+            battery: battery::BatteryLog::load(),
+            twins: Default::default(),
             usb_map: Default::default(),
             conflicting_apps: Vec::new(),
             conflict_alert_dismissed: false,
@@ -361,6 +386,7 @@ impl AppView {
             credits_refreshed: false,
             support_catalog_open: false,
             supported_search: None,
+            settings_search: None,
             supported_brand: None,
             supported_kind: String::new(),
             supported_catalog: crate::supported_catalog::load(),
@@ -386,6 +412,7 @@ impl AppView {
             _mouse_monitor: crate::active_mouse::Monitor::start().ok(),
             ascii_rows: std::sync::Arc::new(Vec::new()),
             ascii_dims: (0, 0),
+            ascii_cache: None,
             theme_seq: 0,
         };
         // The OS entry is the truth for launch-on-startup, not the saved flag.
@@ -401,6 +428,9 @@ impl AppView {
         view.scan_devices(cx);
         view.watch_devices(cx);
         view.watch_battery(cx);
+        view.watch_twins(cx);
+        view.watch_wakes(cx);
+        view.refresh_macro_library(cx);
         if view.settings.obs_overlay {
             view.set_obs(true);
         }
@@ -427,6 +457,7 @@ impl AppView {
         self.receiver.colour = None;
         self.text_controls.colours.clear();
         self.macros.recorder = None;
+        self.event_macros.recorder = None;
         self.text_controls.listening.clear();
         // Text input state owns a focus handle from its original window. Rebuild
         // those inputs while preserving any text the user had not saved yet.
@@ -439,6 +470,8 @@ impl AppView {
         self.rebind_name_editor(window, cx);
         self.rebind_device_name_editor(window, cx);
         self.rebind_supported_search(window, cx);
+        self.rebind_settings_search(window, cx);
+        self.ascii_cache = None;
         self.rebind_curve_editor(window, cx);
 
         let opacity_slider = self.opacity_slider.as_ref().expect("opacity slider is built").clone();
@@ -482,7 +515,9 @@ impl AppView {
             let active = window.is_window_active();
             crate::activity::ACTIVITY.set_active(active);
             this.prepare_matrix_preview(window, cx);
+            this.devices.button_mods = Default::default();
             if active {
+                this.refresh_macro_library(cx);
                 this.scan_devices(cx);
             }
         }));
@@ -522,6 +557,10 @@ impl Default for AppView {
             settings,
             games: Vec::new(),
             games_scanning: false,
+            last_install_scan_seq: 0,
+            art_retries: ArtRetryTracker::default(),
+            focused_game: None,
+            pointer_speed_inflight: Vec::new(),
             devices: Devices::default(),
             hid_blocked: Vec::new(),
             udev_fix: UdevFix::Idle,
@@ -535,6 +574,7 @@ impl Default for AppView {
             turnscale: None,
             turnscale_page: None,
             background_match: Default::default(),
+            verification: None,
             foreground_watch: None,
             toasts: transient::Toasts::default(),
             confirm: None,
@@ -545,9 +585,13 @@ impl Default for AppView {
             receiver: Default::default(),
             travel: Default::default(),
             keyboard: Default::default(),
+            lent_to_game: Default::default(),
+            host_tries: Default::default(),
             macros: Default::default(),
+            event_macros: Default::default(),
             text_controls: Default::default(),
             battery: Default::default(),
+            twins: Default::default(),
             usb_map: Default::default(),
             conflicting_apps: Vec::new(),
             conflict_alert_dismissed: false,
@@ -572,6 +616,7 @@ impl Default for AppView {
             credits_refreshed: false,
             support_catalog_open: false,
             supported_search: None,
+            settings_search: None,
             supported_brand: None,
             supported_kind: String::new(),
             supported_catalog: crate::supported_catalog::load(),
@@ -588,6 +633,7 @@ impl Default for AppView {
             _mouse_monitor: None,
             ascii_rows: std::sync::Arc::new(Vec::new()),
             ascii_dims: (0, 0),
+            ascii_cache: None,
             theme_seq: 0,
         }
     }
@@ -610,7 +656,7 @@ fn choose_presence_device(
     let ready = |wanted: Option<&str>| tiles.iter().position(|(key, ok)| *ok && Some(*key) == wanted);
     if follows {
         if let Some(active_key) = active {
-            return ready(Some(active_key));
+            return crate::active_mouse::pick_active(tiles, active_key);
         }
     }
     ready(open).or_else(|| tiles.iter().position(|(_, ok)| *ok))
@@ -642,7 +688,7 @@ impl AppView {
             self.devices.open.as_deref(),
             crate::active_mouse::SUPPORTED,
         )
-        .and_then(|i| match &self.devices.tiles[i] {
+        .and_then(|i| match &self.devices.tiles[self.wired_twin(i).unwrap_or(i)] {
             Tile { name, status: TileStatus::Connected(r), .. } => Some((name.as_str(), r)),
             _ => None,
         });
@@ -750,7 +796,7 @@ impl AppView {
 
     /// The foreground detector follows the saved reference even while the UI is in the tray.
     fn sync_foreground_watch(&mut self, cx: &mut Context<Self>) {
-        if !cfg!(windows) || self.settings.turnscale_auto_reference.is_none() {
+        if !cfg!(windows) || (self.settings.turnscale_auto_reference.is_none() && !self.verification.as_ref().is_some_and(|v| v.pending())) {
             self.foreground_watch = None;
             self.cancel_background_match();
             return;
@@ -965,7 +1011,9 @@ impl Render for AppView {
         self.ensure_stage_sliders(window, cx);
         self.ensure_text_controls(window, cx);
         self.ensure_macro_recorder(cx);
+        self.event_ensure_macro_recorder(cx);
         self.prepare_supported_page(window, cx);
+        if self.page == Page::Settings && self.settings_search.is_none() { self.rebind_settings_search(window,cx); }
         self.ensure_name_editor(window, cx);
         self.ensure_device_name_editor(window, cx);
         self.ensure_curve_editor(window, cx);

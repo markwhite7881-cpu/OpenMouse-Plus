@@ -25,7 +25,7 @@ fn fixed(source: &str) -> Option<&'static str> {
         "Monochrome" => Some("Монохромная"),
         "Device catalog" => Some("Каталог устройств"),
         "Connected hardware and drivers" => Some("Подключённые устройства и драйверы"),
-        _ => crate::i18n_app::lookup(source).or_else(|| crate::i18n_device::lookup(source)),
+        _ => crate::i18n_app::lookup(source).or_else(|| crate::i18n_device::lookup(source)).or_else(|| crate::i18n_keyboard::lookup(source)).or_else(|| crate::i18n_updates::lookup(source)),
     }
 }
 pub fn text(source: &'static str) -> &'static str {
@@ -34,7 +34,7 @@ pub fn text(source: &'static str) -> &'static str {
 pub fn tr(source: &str) -> String {
     if !russian() { return source.to_owned(); }
     if let Some(word) = fixed(source) { return word.to_owned(); }
-    crate::i18n_app::dynamic(source).or_else(|| crate::i18n_device::dynamic(source)).unwrap_or_else(|| source.to_owned())
+    crate::i18n_keyboard::dynamic(source).or_else(|| crate::i18n_app::dynamic(source)).or_else(|| crate::i18n_device::dynamic(source)).unwrap_or_else(|| source.to_owned())
 }
 
 /// Release manifests carry Markdown bullet lines; translate each known note individually.
@@ -51,4 +51,36 @@ pub fn release_notes(raw: &str) -> String {
         };
         format!("• {label}{}", tr(note))
     }).collect::<Vec<_>>().join("\n")
+}
+
+pub use text as t;
+pub fn lookup(source: &str) -> Option<&'static str> { russian().then(|| fixed(source)).flatten() }
+pub fn tf(template: &'static str, args: &[(&str, &str)]) -> String {
+    // Scan the template once and append values literally, so a value that
+    // itself contains "{name}" (e.g. a device name) is never substituted.
+    let template = t(template);
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        match after.find('}') {
+            Some(close) => match args.iter().find(|(name, _)| *name == &after[..close]) {
+                Some((_, value)) => {
+                    out.push_str(value);
+                    rest = &after[close + 1..];
+                }
+                None => {
+                    out.push('{');
+                    rest = after;
+                }
+            },
+            None => {
+                out.push_str(&rest[open..]);
+                rest = "";
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }

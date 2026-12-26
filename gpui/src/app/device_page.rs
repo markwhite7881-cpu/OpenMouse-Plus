@@ -121,6 +121,7 @@ impl AppView {
             )
             .when(show_bar, |this| this.child(apply_bar))
             .children(self.render_button_modal(cx))
+            .children(self.render_macro_modal(cx))
             .into_any_element()
     }
 
@@ -154,7 +155,15 @@ impl AppView {
                     && (matches!(selected_tab, DeviceTab::Actuation | DeviceTab::Keys)
                         || (selected_tab == DeviceTab::Lighting && r.keyboard.lighting)) =>
             {
-                self.render_keyboard(selected_tab, cx)
+                let keyboard = self.render_keyboard(selected_tab, cx);
+                if selected_tab == DeviceTab::Lighting && !r.tabs.keyboard_lighting.is_empty() {
+                    div().flex().flex_col().gap_3().min_w_0().flex_1().max_w(px(900.))
+                        .child(keyboard)
+                        .child(self.render_extra_tab(r, selected_tab, cx))
+                        .into_any_element()
+                } else {
+                    keyboard
+                }
             }
             TileStatus::Connected(r) if selected_tab != DeviceTab::Performance => self.render_extra_tab(r, selected_tab, cx),
             TileStatus::Connected(r) => {
@@ -213,7 +222,7 @@ impl AppView {
                     let y_now = self.devices.dpi_pending_y.or(staged.dpi_y).unwrap_or(cur_y);
                     let (min, max, step) = (c.dpi.min, c.dpi.max, c.dpi.step.max(1.0));
                     let mut presets = segmented(cx);
-                    for preset in c.dpi_presets.iter().copied().filter(|p| *p >= min && *p <= max) {
+                    for preset in c.dpi_presets.iter().copied().filter(|p| *p >= min && *p <= max && (c.dpi.options.is_empty() || c.dpi.options.contains(p))) {
                         presets = presets.child(self.chip(
                             format!("dpi-preset-{preset}"),
                             format!("{preset:.0}"),
@@ -228,14 +237,16 @@ impl AppView {
                     // One stepper per axis: `axis_row(label, value, is_y)`.
                     let axis_row = |label: Option<&str>, value: f64, is_y: bool, cx: &mut Context<Self>| {
                         let (down_id, up_id) = (format!("dpi-down-{is_y}"), format!("dpi-up-{is_y}"));
-                        let apply = move |this: &mut Self, delta: f64, cx: &mut Context<Self>| {
-                            let x_cur = this.devices.dpi_pending.or(this.devices.staged.dpi).unwrap_or(current);
-                            let y_cur = this.devices.dpi_pending_y.or(this.devices.staged.dpi_y).unwrap_or(cur_y);
+                        let apply = move |this: &mut Self, by: f64, cx: &mut Context<Self>| {
+                            let x_cur = this.devices.dpi_pending.or(this.devices.staged.dpi.filter(|_| !profile_mode)).unwrap_or(current);
+                            let y_cur = this.devices.dpi_pending_y.or(this.devices.staged.dpi_y.filter(|_| !profile_mode)).unwrap_or(cur_y);
+                            let to = |from: f64| this.dpi_bounds().map_or(from + by, |b| b.nudge(from, by)).clamp(min, max);
                             if is_y {
-                                this.edit_dpi(x_cur, Some((y_cur + delta).clamp(min, max)), cx);
+                                let y = to(y_cur);
+                                this.edit_dpi(x_cur, Some(y), cx);
                             } else {
-                                let y = this.devices.unlinked_axes.then_some(y_cur);
-                                this.edit_dpi((x_cur + delta).clamp(min, max), y, cx);
+                                let (x, y) = (to(x_cur), this.devices.unlinked_axes.then_some(y_cur));
+                                this.edit_dpi(x, y, cx);
                             }
                         };
                         h_flex()
@@ -295,6 +306,12 @@ impl AppView {
                 for group in r.tabs.performance.iter().filter(|g| g.title == "DPI stages") {
                     let presets = r.controls.as_ref().map(|c| c.dpi_presets.as_slice()).unwrap_or_default();
                     col = col.child(self.motion.row(self.render_dpi_stages(group, presets, cx)));
+                }
+
+                if profile_mode && !tile.keyboard && crate::pointer_speed::SUPPORTED {
+                    if let Some(card) = self.profile_pointer_speed(cx) {
+                        col = col.child(self.motion.row(card));
+                    }
                 }
 
                 if !r.polling_rates.is_empty() {
@@ -395,7 +412,7 @@ impl AppView {
             TileStatus::Failed(error) => self.motion.row(div()
                 .text_sm()
                 .text_color(cx.theme().danger)
-                .child(crate::ui_format!("Could not read this device: {error}", "Не удалось прочитать данные устройства: {error}", error = crate::i18n::tr(&error.to_string())))),
+                .child(crate::ui_format!("Could not read this device: {error}", "Не удалось прочитать данные устройства: {error}", error = crate::i18n::tr(&super::device_io::display_failed_error(error))))),
             _ => self.motion.row(div().text_sm().text_color(muted).child(crate::i18n::text("Connecting…"))),
         };
 
@@ -446,12 +463,13 @@ impl AppView {
         .collect();
         for tab in tabs {
             tab_bar = tab_bar.child(self.chip(
-                format!("tab-{}", tab.label()),
+                format!("tab-{}", tab.id_key()),
                 if tile.keyboard && tab == DeviceTab::Buttons { "Macros".to_string() } else { tab.label().to_string() },
                 selected_tab == tab,
                 cx,
                 move |this, cx| {
                     this.devices.tab = tab;
+                    if tab == DeviceTab::Buttons { this.load_macro_library(); }
                     if matches!(tab, DeviceTab::Actuation | DeviceTab::Keys) && (features.actuation || features.remap) || tab == DeviceTab::Lighting && features.lighting {
                         // Selections mean different things on each of these.
                         this.keyboard.clear_selection();
@@ -507,9 +525,11 @@ impl AppView {
         }
 
         let pad_bottom = !profile_mode && !staged.is_empty();
-        let controls = div().flex_1().min_w_0().h_full().overflow_y_scrollbar().pr_1()
+        // Give each tab its own scrollbar identity, including during a route transition.
+        let controls = div().id(SharedString::from(format!("device-scroll-{}-{}-{profile_mode}", tile.key, selected_tab.id_key())))
+            .flex_1().min_w_0().h_full().child(div().size_full().overflow_y_scrollbar().pr_1()
             .when(pad_bottom, |scroll| scroll.pb(px(88.)))
-            .child(content);
+            .child(content));
         div()
             .flex()
             .flex_col()

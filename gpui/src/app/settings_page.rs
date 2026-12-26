@@ -4,7 +4,9 @@
 //! row: icon, title and description, then the control.
 
 use crate::app::widgets::ui_text;
+use super::battery::label as battery_text;
 use super::*;
+use gpui_kit::component::input::{Input, InputEvent};
 
 /// Lines secondary controls up with the row's label.
 pub(super) const ROW_INDENT: f32 = 36.0;
@@ -160,6 +162,17 @@ impl AppView {
                 } else if switch_id == "tray-battery-switch" {
                     this.settings.tray_battery_enabled = *enabled;
                     this.refresh_tray_battery();
+                } else if switch_id == "tray-time-switch" {
+                    this.settings.tray_battery_estimate = *enabled;
+                    this.refresh_tray_battery();
+                } else if switch_id == "full-charge-switch" {
+                    this.settings.full_charge_alert = *enabled;
+                    this.check_low_battery_alerts(cx);
+                } else if switch_id == "autopilot-switch" {
+                    this.settings.battery_autopilot_enabled = *enabled;
+                    this.reconcile_battery_autopilot(cx);
+                } else if switch_id == "autopilot-alert-switch" {
+                    this.settings.autopilot_notifications = *enabled;
                 } else if switch_id == "tray-pin-switch" {
                     this.settings.tray_pinned = *enabled;
                     crate::tray::pin(*enabled);
@@ -322,9 +335,11 @@ impl AppView {
             .child(Radio::new("language-ru").label("Русский"))
             .child(Radio::new("language-en").label("English"))
             .selected_index(Some(if crate::i18n::russian() { 0 } else { 1 }))
-            .on_click(cx.listener(|this, index: &usize, _, cx| {
+            .on_click(cx.listener(|this, index: &usize, window, cx| {
                 this.settings.language = if *index == 0 { "ru".into() } else { "en".into() };
                 crate::i18n::set_language(&this.settings.language);
+                this.rebind_settings_search(window, cx);
+                this.refresh_tray_battery();
                 crate::tray::refresh_language();
                 this.settings.save();
                 cx.refresh_windows();
@@ -384,6 +399,100 @@ impl AppView {
         .child(self.motion.row(sound))
     }
 
+    fn render_autopilot_card(&self, cx: &mut Context<Self>) -> Div {
+        let settings = &self.settings;
+        let mut card = self.motion_card(cx).child(self.motion.row(self.render_switch_row(
+            "autopilot-switch",
+            IconName::BatteryLow,
+            battery_text("Lower the polling rate on low battery", "Снижать частоту опроса при низком заряде"),
+            battery_text(
+                "Changes supported mice only. Restores the previous rate when charging starts or you turn this off.",
+                "Только для совместимых мышей. Прежняя частота вернётся при зарядке или отключении этой функции.",
+            ),
+            settings.battery_autopilot_enabled,
+            cx,
+        )));
+        let recommended = Button::new("autopilot-recommended").compact()
+            .label(battery_text("Use preset", "Применить"))
+            .on_click(cx.listener(|this, _, _, cx| this.auto_configure_autopilot(cx)));
+        if !settings.battery_autopilot_enabled || settings.autopilot_low_battery_threshold != 20
+            || settings.autopilot_saver_polling_hz != 500 || !settings.autopilot_notifications
+        {
+            card = card.child(self.motion.decoration(settings_divider(cx)))
+                .child(self.motion.row(settings_row(
+                    IconName::BatteryMedium,
+                    battery_text("Recommended preset", "Рекомендуемый режим"),
+                    battery_text(
+                        "Enable Autopilot with notifications and a 500 Hz limit at 20% charge.",
+                        "Включить автопилот и уведомления. При заряде 20% частота снизится до 500 Гц.",
+                    ),
+                    cx,
+                ).child(recommended)));
+        }
+        if !settings.battery_autopilot_enabled {
+            return card;
+        }
+        let mut thresholds = segmented(cx);
+        for level in [10u8, 15, 20, 25, 30, 35, 40] {
+            thresholds = thresholds.child(self.chip(
+                format!("autopilot-{level}"), format!("{level}%"),
+                settings.autopilot_low_battery_threshold == level, cx,
+                move |this, cx| {
+                    this.settings.autopilot_low_battery_threshold = level;
+                    this.settings.save();
+                    this.reconcile_battery_autopilot(cx);
+                    cx.notify();
+                },
+            ));
+        }
+        let restore = settings.autopilot_low_battery_threshold + 5;
+        let mut rates = segmented(cx);
+        for hz in [125u32, 250, 500, 1000] {
+            rates = rates.child(self.named_chip(
+                format!("autopilot-hz-{hz}"), crate::ui_format!("{hz} Hz", "{hz} Гц"),
+                settings.autopilot_saver_polling_hz == hz, cx,
+                move |this, cx| {
+                    this.settings.autopilot_saver_polling_hz = hz;
+                    this.settings.save();
+                    this.reconcile_battery_autopilot(cx);
+                    cx.notify();
+                },
+            ));
+        }
+        card.child(self.motion.decoration(settings_divider(cx)))
+            .child(self.motion.row(settings_row(
+                IconName::BatteryLow,
+                battery_text("Start saving at", "Включать экономию при заряде"),
+                crate::ui_format!(
+                    "Without a cable, the original rate returns at {restore}%.",
+                    "Без кабеля прежняя частота вернётся при заряде {restore}%.",
+                ),
+                cx,
+            )))
+            .child(self.motion.row(div().pl(px(ROW_INDENT)).child(thresholds)))
+            .child(self.motion.decoration(settings_divider(cx)))
+            .child(self.motion.row(settings_row(
+                IconName::Mouse,
+                battery_text("Polling rate limit", "Ограничение частоты опроса"),
+                battery_text(
+                    "Uses the nearest supported rate at or below this value, or the mouse’s lowest setting.",
+                    "Автопилот выберет ближайшую доступную частоту в пределах лимита или минимальную для мыши.",
+                ),
+                cx,
+            )))
+            .child(self.motion.row(div().pl(px(ROW_INDENT)).child(rates)))
+            .child(self.motion.decoration(settings_divider(cx)))
+            .child(self.motion.row(self.render_switch_row(
+                "autopilot-alert-switch", IconName::Bell,
+                battery_text("Rate change notifications", "Уведомления о смене частоты"),
+                battery_text(
+                    "Show when Autopilot changes or restores the polling rate.",
+                    "Сообщать, когда автопилот изменит или восстановит частоту опроса.",
+                ),
+                settings.autopilot_notifications, cx,
+            )))
+    }
+
     fn render_notifications_card(&self, cx: &mut Context<Self>) -> Div {
         let mut card = self.motion_card(cx).child(self.motion.row(self.render_switch_row(
             "tray-battery-switch",
@@ -404,6 +513,17 @@ impl AppView {
             )));
         }
         if self.settings.tray_battery_enabled {
+            card = card.child(self.motion.decoration(settings_divider(cx))).child(self.motion.row(self.render_switch_row(
+                "tray-time-switch",
+                IconName::BatteryMedium,
+                battery_text("Time estimate in the tooltip", "Прогноз в подсказке"),
+                battery_text(
+                    "Hover over the tray icon to see how long the battery will last or how soon it will be full.",
+                    "Наведите курсор на значок в трее, чтобы узнать, на сколько хватит заряда или когда завершится зарядка.",
+                ),
+                self.settings.tray_battery_estimate,
+                cx,
+            )));
             let selected = crate::tray::TrayBatteryTheme::ALL
                 .iter()
                 .position(|t| *t == self.settings.tray_battery_theme);
@@ -450,7 +570,10 @@ impl AppView {
             "low-battery-switch",
             IconName::BatteryLow,
             "Low battery alerts",
-            "Show an on-screen warning when a wireless mouse drops to or below your threshold.",
+            battery_text(
+                "Show a warning when the battery reaches the selected level.",
+                "Предупреждать, когда заряд устройства снизится до выбранного уровня.",
+            ),
             self.settings.low_battery_alert,
             cx,
         )));
@@ -479,7 +602,7 @@ impl AppView {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let name = this
                         .active_battery_mouse_name()
-                        .unwrap_or_else(|| "Wireless Mouse".to_string());
+                        .unwrap_or_else(|| battery_text("Wireless mouse", "Беспроводная мышь").to_owned());
                     this.notify_low_battery(&name, threshold, cx);
                 }));
             card = card
@@ -497,6 +620,18 @@ impl AppView {
         }
 
         card = card.child(self.motion.decoration(settings_divider(cx))).child(self.motion.row(self.render_switch_row(
+            "full-charge-switch",
+            IconName::BatteryMedium,
+            battery_text("Full charge notification", "Уведомление о полной зарядке"),
+            battery_text(
+                "Notify once when the battery reaches 100% while charging.",
+                "Сообщать один раз за цикл зарядки, когда заряд достигнет 100%.",
+            ),
+            self.settings.full_charge_alert,
+            cx,
+        )));
+
+        card = card.child(self.motion.decoration(settings_divider(cx))).child(self.motion.row(self.render_switch_row(
             "overlay-switch",
             IconName::Bell,
             "Game notifications",
@@ -505,7 +640,9 @@ impl AppView {
             cx,
         )));
 
-        if self.settings.overlay_enabled || self.settings.low_battery_alert {
+        if self.settings.overlay_enabled || self.settings.low_battery_alert || self.settings.full_charge_alert
+            || (self.settings.battery_autopilot_enabled && self.settings.autopilot_notifications)
+        {
             let mut corners = segmented(cx);
             for corner in crate::native_window::OverlayCorner::ALL {
                 corners = corners.child(self.chip(
@@ -572,35 +709,53 @@ impl AppView {
         )
     }
 
-    pub(super) fn render_settings(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let sections = [
-            ("Appearance", self.render_appearance_card(cx)),
-            ("General", self.render_general_card(cx)),
-            ("Devices", self.render_devices_card(cx)),
-            ("Tray & notifications", self.render_notifications_card(cx)),
-            ("Troubleshooting", self.render_troubleshooting_card(cx)),
-        ];
-        div()
-            .size_full()
-            .overflow_y_scrollbar()
-            .child(
-                div()
-                    .w_full()
-                    .max_w(px(920.))
-                    .p(px(PAGE_PAD))
-                    .flex()
-                    .flex_col()
-                    .gap_6()
-                    .child(self.motion.row(page_heading("Settings", "Appearance, device behavior and notifications.", cx)))
-                    .children(sections.into_iter().map(|(title, card)| {
-                        let heading = div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(cx.theme().foreground).child(ui_text(title));
-                        settings_section(self.motion.row(heading), card)
-                    })),
-            )
-            .into_any_element()
+    pub(super) fn rebind_settings_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let query = self.settings_search.as_ref().map(|(state,_)| state.read(cx).value().to_string()).unwrap_or_default();
+        let state = cx.new(|cx| InputState::new(window,cx)
+            .placeholder(crate::i18n::text("Search settings")).default_value(query));
+        let observe = cx.subscribe(&state, |_,_,event: &InputEvent,cx| {
+            if matches!(event, InputEvent::Change) { cx.notify(); }
+        });
+        self.settings_search = Some((state,observe));
     }
 
-    /// A slider setting: its row shows the value, the slider sits underneath.
+    pub(super) fn render_settings(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let query = self.settings_search.as_ref().map(|(s,_)| s.read(cx).value().to_string()).unwrap_or_default();
+        let words = normalized_search(&query);
+        let muted = cx.theme().muted_foreground;
+        let mut content = div().w_full().max_w(px(920.)).p(px(PAGE_PAD)).flex().flex_col().gap_5()
+            .child(self.motion.row(page_heading("Settings", "Appearance, device behavior and notifications.", cx)));
+        if let Some((input,_)) = &self.settings_search {
+            content = content.child(self.motion.row(div().w_full().min_w_0().child(
+                Input::new(input).cleanable(true).prefix(Icon::new(IconName::Search).size(px(15.)).text_color(muted))
+            )));
+        }
+        let mut found = false;
+        for (index, (title, keywords)) in SETTINGS_INDEX.iter().enumerate() {
+            let title = if index == 4 { battery_text("Battery Autopilot", "Автопилот батареи") } else { *title };
+            if !section_matches(&words, title, keywords) { continue; }
+            found = true;
+            let heading = div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(cx.theme().foreground).child(ui_text(title));
+            let heading = self.motion.row(heading);
+            // Render the real controls (including their dependent rows) in place.
+            let card = match index {
+                0 => self.render_appearance_card(cx),
+                1 => self.render_general_card(cx),
+                2 => self.render_devices_card(cx),
+                3 => self.render_notifications_card(cx),
+                4 => self.render_autopilot_card(cx),
+                _ => self.render_troubleshooting_card(cx),
+            };
+            content = content.child(settings_section(heading, card));
+        }
+        if !found {
+            content = content.child(self.motion.row(settings_card(cx).child(
+                div().text_sm().text_color(muted).child(crate::i18n::text("No settings found. Try a shorter search."))
+            )));
+        }
+        div().size_full().overflow_y_scrollbar().child(content).into_any_element()
+    }
+
     fn render_effect_slider(
         &self,
         icon: IconName,
@@ -626,5 +781,37 @@ impl AppView {
             .child(settings_row(icon, label, description, cx).child(value))
             .child(div().pl(px(ROW_INDENT)).child(slider))
             .into_any_element()
+    }
+}
+
+// The two vocabularies stay searchable even while switching language.
+const SETTINGS_INDEX: &[(&str, &str)] = &[
+    ("Appearance", "appearance theme dark light accent color colour background blur opacity vibrancy tint wallpaper внешний вид оформление тема темы светлая тёмная акцент цвет фона обои прозрачность размытие насыщенность"),
+    ("General", "general language english russian startup launch automatic update checks updates dock windows основные общие язык интерфейса русский английский english автозапуск входе автоматически проверка обновления"),
+    ("Devices", "devices save sound instant apply changes mouse устройство устройства мышь мыши звук при сохранении применять изменения сразу мгновенно"),
+    ("Tray & notifications", "system tray battery full charge low alerts notifications game overlay sound position corner icon taskbar threshold estimate tooltip time прогноз время батареи зарядка заряд низкий полный уведомления оповещения значок трей трее панель задач угол игры игровых звук положение порог подсказка оверлей"),
+    ("Battery Autopilot", "autopilot battery charge polling rate power saving low threshold restore limit hz 500 1000 автопилот батареи заряд низкий экономия энергии энергосбережение частота опроса частоты порог восстановление ограничение гц мышь"),
+    ("Troubleshooting", "logs crash reports troubleshooting diagnostics журнал логи отчёты сбоях диагностика устранение неполадок ошибки"),
+];
+
+fn normalized_search(s: &str) -> String { s.trim().to_lowercase().replace('ё', "е") }
+
+fn section_matches(words: &str, title: &str, keywords: &str) -> bool {
+    if words.is_empty() { return true; }
+    let haystack = normalized_search(&format!("{} {keywords}",crate::i18n::tr(title)));
+    words.split_whitespace().all(|w| haystack.contains(w))
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::{SETTINGS_INDEX, section_matches, normalized_search};
+    #[test]
+    fn words_are_order_independent_in_both_languages() {
+        let hits = |q| SETTINGS_INDEX.iter().filter(|(title, words)| section_matches(&normalized_search(q),title,words)).count();
+        assert_eq!(hits("ОПРОСА  частота"),1);
+        assert_eq!(hits("alerts BATTERY"),1);
+        assert_eq!(hits("отчеты"),1);
+        assert_eq!(hits(""), SETTINGS_INDEX.len());
+        assert_eq!(hits("battery language"),0);
     }
 }

@@ -3,9 +3,16 @@
 use super::*;
 use futures::StreamExt as _;
 
+// The JS connection error keeps the original non-mouse rejection and adds this
+// marker when a newly identified keyboard needs to be listed.
+const KEYBOARD_RESCAN: &str = "Keyboard discovered; rescan needed.";
+
 impl AppView {
     pub(super) fn hid_service(&mut self) -> crate::hid::HidService {
-        self.hid.get_or_insert_with(crate::hid::HidService::start).clone()
+        let hid = self.hid.get_or_insert_with(crate::hid::HidService::start).clone();
+        crate::macro_runner::global(&hid);
+        crate::macro_runner::triggers::global();
+        hid
     }
 
     /// The rescue shortcut (`crate::rescue_hotkey`): gives the selected mouse's
@@ -87,6 +94,7 @@ impl AppView {
                 // Keep what is already known about devices that are still here.
                 let keep = v.selected_key();
                 let mut old: Vec<Tile> = std::mem::take(&mut v.devices.tiles);
+                let before: Vec<String> = old.iter().map(|t| t.key.clone()).collect();
                 v.devices.tiles = candidates
                     .iter()
                     .filter(|c| !v.devices.ignored_keys.contains(&c.info.key))
@@ -99,7 +107,14 @@ impl AppView {
                     .collect();
                 v.reselect(keep);
                 v.devices.scanning = false;
+                let after: Vec<String> = v.devices.tiles.iter().map(|t| t.key.clone()).collect();
+                let refreshed = v.follow_wired_twin(cx);
+                v.recheck_battery(&before, &after, refreshed.as_deref());
                 v.close_unplugged_page(&old, cx);
+                if !old.is_empty() {
+                    v.refresh_tray_battery();
+                    v.refresh_obs();
+                }
                 cx.notify();
                 if std::mem::take(&mut v.devices.rescan) {
                     v.scan_devices(cx);
@@ -221,7 +236,9 @@ impl AppView {
                     cx.notify();
                 }
             });
-            return;
+            if is_keyboard {
+                return;
+            }
         }
         let Ok(Ok(mut art)) = service.device_image(key, name).await else { return };
         if is_keyboard {
@@ -237,14 +254,23 @@ impl AppView {
         };
         let key = key.to_string();
         let _ = view.update(cx, |v: &mut Self, cx| {
+            let custom = v
+                .settings
+                .device_overrides
+                .get(&key)
+                .and_then(|o| o.image_path.as_ref())
+                .is_some_and(|p| std::path::Path::new(p).is_file());
             if let Some(tile) = v.devices.tiles.iter_mut().find(|t| t.key == key) {
-                tile.art = Some(LoadedArt { path, placement });
+                tile.stock_art = Some(path.clone());
+                if !custom {
+                    tile.art = Some(LoadedArt { path, placement });
+                }
                 cx.notify();
             }
         });
     }
 
-    fn retry_sleeping(&mut self, key: String, cx: &mut Context<Self>) {
+    pub(super) fn retry_sleeping(&mut self, key: String, cx: &mut Context<Self>) {
         if !self.devices.retrying_sleep.insert(key.clone()) {
             return;
         }
@@ -257,7 +283,7 @@ impl AppView {
                     .await;
                 let state = view.update(cx, |v: &mut Self, _| {
                     let tile = v.devices.tiles.iter().find(|t| t.key == key);
-                    let failed_sleep = tile.is_some_and(|t| matches!(&t.status, TileStatus::Failed(err) if is_sleep_timeout_error(err)));
+                    let failed_sleep = tile.is_some_and(|t| matches!(&t.status, TileStatus::Failed(err) if asleep(t.keyboard, err)));
                     let busy = v.devices.writing.is_some();
                     (failed_sleep, busy)
                 });
@@ -303,8 +329,16 @@ impl AppView {
                             );
                             tile.status = TileStatus::Connected(readout);
                             v.remember_name(&key);
-                            v.sample_battery(&key);
+                            v.sample_battery(&key, true);
+                            v.mouse_is_back(&key, cx);
                             v.sync_running_profiles(cx);
+                            if matches!(v.host_tries.get(&key), Some(host_reapply::HostTry::Failed(_))) {
+                                v.host_tries.remove(&key);
+                            }
+                            v.reapply_host(&key, Some(&device.status), cx);
+                            if v.plays_host_macros(&key) {
+                                v.reapply_host(&key, None, cx);
+                            }
                             v.refresh_presence(cx);
                             cx.notify();
                         });
@@ -313,7 +347,7 @@ impl AppView {
                         }
                         return;
                     }
-                    Ok(Err(error)) if is_sleep_timeout_error(&error) => continue,
+                    Ok(Err(_)) => continue,
                     _ => {
                         let _ = view.update(cx, |v: &mut Self, _| {
                             v.devices.retrying_sleep.remove(&key);
@@ -327,14 +361,31 @@ impl AppView {
     }
 
     fn retry_receiver(&mut self, key: String, cx: &mut Context<Self>) {
+        enum Retry { Stop, Wait, Probe }
         let service = self.hid_service();
         cx.spawn(async move |view, cx| {
             let executor = cx.background_executor().clone();
             loop {
                 crate::activity::ACTIVITY.sleep(&executor, Duration::from_secs(5), Duration::from_secs(15)).await;
-                let still = view.update(cx, |v: &mut Self, _| v.devices.ignored_keys.contains(&key));
-                if !matches!(still, Ok(true)) {
-                    return;
+                let state = view.update(cx, |v: &mut Self, _| {
+                    if !v.devices.ignored_keys.contains(&key) {
+                        return Retry::Stop;
+                    }
+                    let tiles: Vec<(&str, bool, bool)> = v
+                        .devices
+                        .tiles
+                        .iter()
+                        .map(|t| (t.key.as_str(), t.keyboard, matches!(t.status, TileStatus::Connected(_))))
+                        .collect();
+                    if should_wait_receiver_retry(&key, &tiles) {
+                        return Retry::Wait;
+                    }
+                    Retry::Probe
+                });
+                match state {
+                    Ok(Retry::Probe) => {}
+                    Ok(Retry::Wait) => continue,
+                    _ => return,
                 }
                 match service.connect(&key).await {
                     Ok(Ok(_)) => {
@@ -346,7 +397,12 @@ impl AppView {
                         });
                         return;
                     }
-                    Ok(Err(error)) if error.to_ascii_lowercase().contains("is not a mouse") => continue,
+                    Ok(Err(error)) if error.to_ascii_lowercase().contains("is not a mouse") => {
+                        if error.contains(KEYBOARD_RESCAN) {
+                            let _ = view.update(cx, |v: &mut Self, cx| v.scan_devices(cx));
+                        }
+                        continue;
+                    }
                     _ => {
                         let _ = view.update(cx, |v: &mut Self, _| v.devices.ignored_keys.remove(&key));
                         return;
@@ -388,6 +444,7 @@ impl AppView {
             self.flush_stages(cx);
         }
         self.remember_device(key);
+        self.twins.clear_pair_unless(key);
         self.devices.open = Some(key.to_string());
         self.devices.selected = index;
         self.devices.staged = Staged::default();
@@ -407,7 +464,7 @@ impl AppView {
         self.profile_name = None;
         self.devices.magnetic_both = None;
         self.keyboard.reset();
-        self.macros.reset();
+        self.macros.reset(); self.event_macros.reset();
         self.devices.onboard = None;
         self.devices.write_error = None;
         self.devices.queued.retain(Queued::is_rescue);
@@ -439,11 +496,11 @@ impl AppView {
     /// status the same way.
     pub(super) fn patch_readout(&mut self, key: &str, action: &str, applied: &serde_json::Value, cx: &mut Context<Self>) {
         let mut left_onboard = false;
+        let none_stored = self.devices.onboard_key.as_deref() == Some(key)
+            && self.devices.onboard.as_ref().is_some_and(|list| list.profiles.is_empty());
         let Some(tile) = self.devices.tiles.iter_mut().find(|t| t.key == key) else { return };
         let TileStatus::Connected(r) = &mut tile.status else { return };
-        let into_profile = matches!(action, "dpi" | "pollingRate" | "liftOff")
-            && r.onboard_profiles_writable
-            && r.mode.as_deref() == Some("Onboard");
+        let into_profile = writes_into_profile(action, r.onboard_profiles_writable, r.mode.as_deref(), none_stored);
         if !into_profile
             && matches!(action, "dpi" | "pollingRate" | "liftOff")
             && r.onboard_profiles
@@ -462,8 +519,17 @@ impl AppView {
             "liftOff" => r.lod = applied.as_str().map(str::to_string).or_else(|| r.lod.take()),
             "surface" => r.surface = applied.as_str().map(str::to_string).or_else(|| r.surface.take()),
             "lighting" => {
-                if let Some(l) = &mut r.tabs.lighting {
-                    if let Some(mode) = applied.get("mode").and_then(|v| v.as_str()) {
+                // The written zone, every zone for ALL_ZONES, or the only one.
+                // ALL_ZONES skips zones without the effect, so they keep their values.
+                let zone = applied.get("zone").and_then(|v| v.as_str()).map(str::to_string);
+                let mode = applied.get("mode").and_then(|v| v.as_str());
+                let hit = |l: &crate::hid::LightingSpec| {
+                    (zone.is_none() || zone.as_deref() == Some(super::controls::ALL_ZONES) || l.zone == zone)
+                        && mode.is_none_or(|m| l.modes.iter().any(|x| x == m))
+                };
+                let first_hit = r.tabs.lighting.as_ref().is_some_and(|l| hit(l));
+                for l in r.tabs.lighting_zones.iter_mut().filter(|l| hit(l)).chain(r.tabs.lighting.as_mut().filter(|_| first_hit)) {
+                    if let Some(mode) = mode {
                         l.mode = Some(mode.to_string());
                     }
                     l.color = applied.get("color").and_then(|v| v.as_str()).map(str::to_string).or_else(|| l.color.take());
@@ -506,6 +572,7 @@ impl AppView {
     /// Reads the open Logitech mouse's stored profiles. On demand: a full pass
     /// is dozens of HID++ round trips.
     pub(super) fn load_onboard_profiles(&mut self, cx: &mut Context<Self>) {
+        self.load_macro_library();
         if self.devices.onboard_loading {
             return;
         }
@@ -581,6 +648,10 @@ impl AppView {
                                 });
                             }
                         }
+                        if !matches!(action, "enable" | "rename") {
+                            v.remember_host(&key, "mode", &applied);
+                            v.sync_game_macros(cx);
+                        }
                         if action == "stages" {
                             v.saved("DPI stages", cx);
                         }
@@ -592,6 +663,7 @@ impl AppView {
                             v.saved("Profile list", cx);
                         }
                         if action == "factory" {
+                            crate::macro_runner::triggers::all_toggles_off(&key);
                             if v.devices.stage_draft.as_ref().is_some_and(|d| d.key == key) {
                                 v.devices.stage_draft = None;
                             }
@@ -678,6 +750,8 @@ impl AppView {
         self.devices.writing = Some(id.clone());
         self.devices.write_error = None;
         cx.notify();
+        let stores_macros = self.host_readout(&key).and_then(|r| r.tabs.macros.as_ref()).is_some_and(|spec| !spec.takeover);
+        let place = id.strip_prefix(super::controls::BUTTON_ID).filter(|_| stores_macros).and_then(|n| self.onboard_place(n.parse().ok()?));
         let service = self.hid_service();
         cx.spawn(async move |view, cx| {
             let result = service.write(&key, &brand, &format!("control:{id}"), value.clone()).await;
@@ -698,8 +772,8 @@ impl AppView {
                         let mad60_reset = matches!(id.as_str(), "mad60.resetKeys" | "mad60.resetDevice") && applied.as_i64() == Some(-1);
                         let confirmed_tabs = mad60_reset || id.starts_with("logi.keyboard.")
                             || id.starts_with("via.")
-                            || (id.starts_with("mad60.") && applied.get("tabs").is_some())
-                            || (id.starts_with("mchose.kb.") && applied.get("tabs").is_some());
+                            || (["mad60.", "mchose.kb.", "aula.kb.", "razer.kb.", "keychron.kb.", "steelseries.kb.", "wooting.kb.", "kb.shared."]
+                                .iter().any(|prefix| id.starts_with(prefix)) && applied.get("tabs").is_some());
                         if !confirmed_tabs {
                             expected.push(Expected { action: format!("control:{id}"), value: value.clone() });
                         }
@@ -709,6 +783,7 @@ impl AppView {
                         } else {
                             v.saved(&name, cx);
                         }
+                        v.remember_host(&key, &format!("control:{id}"), &value);
                         if id.starts_with("via.") && id != "via.file.save" && v.devices.open.as_deref() == Some(key.as_str()) {
                             v.keyboard.drop_board();
                             if matches!(v.devices.tab, DeviceTab::Keys | DeviceTab::Actuation) {
@@ -726,24 +801,34 @@ impl AppView {
                             v.follow_calibration(key.clone(), cx);
                         }
                         if matches!(id.as_str(), "mchose.kb.profile" | "mchose.kb.newprofile" | "mchose.kb.loadprofile"
+                            | "kb.shared.profile" | "keychron.kb.clear" | "steelseries.kb.slot" | "aula.kb.profile" | "aula.kb.system"
+                            | "wooting.kb.default.actuation" | "wooting.kb.default.rt" | "wooting.kb.default.rtSensitivity"
                             | "mad60.profile.load" | "mad60.fgg.load" | "mad60.preset.apply" | "mad60.resetKeys" | "mad60.resetDevice")
                             && v.devices.open.as_deref() == Some(key.as_str())
                         {
                             v.keyboard.forget_device_data();
+                            v.keyboard.clear_selection();
                             if matches!(v.devices.tab, DeviceTab::Actuation | DeviceTab::Keys | DeviceTab::Lighting) {
                                 v.load_keyboard_tab(v.devices.tab, cx);
                             }
                         }
+                        if let Some(place) = &place {
+                            crate::macro_runner::triggers::toggle_off(&key, place);
+                            v.library().set_used(place, None);
+                        }
                         // A Logitech button: reflect it in the stored profile we hold.
                         let ours = v.devices.onboard_key.as_deref() == Some(key.as_str());
-                        if let Some(n) = id.strip_prefix("logi.button.primary.").and_then(|n| n.parse::<usize>().ok()).filter(|_| ours) {
+                        let layer = id.strip_prefix("logi.button.primary.").map(|n| (false, n))
+                            .or_else(|| id.strip_prefix("logi.button.g-shift.").map(|n| (true, n)));
+                        if let Some((gshift, n)) = layer.and_then(|(g, n)| Some((g, n.parse::<usize>().ok()?))).filter(|_| ours) {
                             if let Some(running) = v
                                 .devices
                                 .onboard
                                 .as_mut()
                                 .and_then(|o| o.profiles.iter_mut().find(|p| p.is_current))
                             {
-                                if let Some(slot) = running.button_assignments.get_mut(n) {
+                                let list = if gshift { &mut running.g_shift_assignments } else { &mut running.button_assignments };
+                                if let Some(slot) = list.get_mut(n) {
                                     slot["action"] = value.clone();
                                 }
                             }
@@ -826,10 +911,24 @@ impl AppView {
         .detach();
     }
 
+    /// The zone being edited. Game profiles save the first zone only, so the
+    /// Games editor ignores a zone picked on the device page.
+    fn light_zone(&self) -> Option<String> {
+        self.devices.light_zone.clone().filter(|_| self.editing_profile().is_none())
+    }
+
+    /// The lighting spec the Lighting tab edits: the picked zone's, else the first.
+    pub(super) fn light_spec(&self, r: &DeviceReadout) -> Option<crate::hid::LightingSpec> {
+        let first = r.tabs.lighting.clone()?;
+        let picked = self.light_zone().filter(|z| z != super::controls::ALL_ZONES);
+        Some(picked.and_then(|z| r.tabs.lighting_zones.iter().find(|l| l.zone.as_ref() == Some(&z)).cloned()).unwrap_or(first))
+    }
+
     /// The lighting as it would be written now: staged fields over the device's.
     pub(super) fn effective_lighting(&self, spec: &crate::hid::LightingSpec) -> serde_json::Value {
         let e = &self.devices.staged.light;
         serde_json::json!({
+            "zone": self.light_zone(),
             "mode": e.mode.clone().or_else(|| spec.mode.clone()),
             "color": e.color.clone().or_else(|| spec.color.clone()),
             "color2": e.color2.clone().or_else(|| spec.color2.clone()),
@@ -901,6 +1000,7 @@ impl AppView {
                         if let Some(y) = requested_y.filter(|_| applied.get("y").is_none()) {
                             v.patch_dpi_y(&key, y);
                         }
+                        v.remember_host(&key, action, &applied);
                         let applied = applied.get("x").cloned().unwrap_or(applied);
                         v.refresh_presence(cx);
                         expected.push(Expected { action: action.to_string(), value: applied });
@@ -964,10 +1064,11 @@ impl AppView {
             None
         } else {
             match &self.devices.tiles.get(self.devices.selected).map(|t| &t.status) {
-                Some(TileStatus::Connected(r)) => r.tabs.lighting.as_ref().map(|spec| self.effective_lighting(spec)),
+                Some(TileStatus::Connected(r)) => self.light_spec(r).map(|spec| self.effective_lighting(&spec)),
                 _ => None,
             }
         };
+        let light_zone = self.light_zone();
         if let Some(value) = light_job {
             jobs.push(("lighting", value));
         }
@@ -1013,7 +1114,10 @@ impl AppView {
                     if done.polling.is_some() && s.polling == done.polling { s.polling = None; }
                     if done.lod.is_some() && s.lod == done.lod { s.lod = None; }
                     if done.surface.is_some() && s.surface == done.surface { s.surface = None; }
-                    if done.light != LightEdit::default() && s.light == done.light { s.light = LightEdit::default(); }
+                    // A zone switched mid-write may hold an equal edit that was never sent.
+                    if done.light != LightEdit::default() && s.light == done.light && v.light_zone() == light_zone {
+                        v.devices.staged.light = LightEdit::default();
+                    }
                 }
                 match &failure {
                     Some(error) => v.write_failed(&key, error, cx),
@@ -1026,6 +1130,7 @@ impl AppView {
                             v.patch_dpi_y(&key, y);
                         }
                     }
+                    v.remember_host(&key, action, applied);
                 }
                 v.refresh_presence(cx);
                 let skip_read_back = applied_values.is_empty()
@@ -1181,7 +1286,7 @@ impl AppView {
             let answered = matches!(connected, Ok(Ok(_)));
             let mut new_name = None;
             let _ = view.update(cx, |v: &mut Self, cx| {
-                let mut connected_now = false;
+                let mut connected_now = None;
                 let custom_name = v.settings.device_overrides.get(&key).and_then(|o| o.name.clone());
                 let Some(tile) = v.devices.tiles.iter_mut().find(|t| t.key == key) else { return };
                 match connected {
@@ -1198,7 +1303,7 @@ impl AppView {
                         }
                         tile.brand = device.brand.clone();
                         tile.display_brand = device.display_brand.clone().filter(|b| !b.is_empty()).unwrap_or_else(|| device.brand.clone());
-                        connected_now = true;
+                        connected_now = Some(device.status.clone());
                         let readout = DeviceReadout::from_status(
                             &device.status,
                             device.controls.clone(),
@@ -1206,8 +1311,10 @@ impl AppView {
                         );
                         if let Some(note) = readout.status_banner_text() {
                             crate::logging::log(&format!(
-                                "[device] {} ({}) settings unavailable (settingsReady={}): {}",
-                                tile.name, tile.brand, readout.settings_ready, note
+                                "[device] {} ({}) {} (settingsReady={}): {}",
+                                tile.name, tile.brand,
+                                if readout.settings_ready { "device notice" } else { "settings unavailable" },
+                                readout.settings_ready, note
                             ));
                         }
                         tile.status = TileStatus::Connected(readout);
@@ -1229,9 +1336,12 @@ impl AppView {
                             }
                             v.refresh_presence(cx);
                             cx.notify();
+                            if error.contains(KEYBOARD_RESCAN) {
+                                v.scan_devices(cx);
+                            }
                             return;
                         }
-                        let sleep_timeout = is_sleep_timeout_error(&error);
+                        let sleep_timeout = asleep(tile.keyboard, &error);
                         if !(quiet && matches!(tile.status, TileStatus::Connected(_))) {
                             tile.status = TileStatus::Failed(error);
                         }
@@ -1241,10 +1351,15 @@ impl AppView {
                     }
                     Err(_) => tile.status = TileStatus::Failed("device runtime stopped".into()),
                 }
-                if connected_now {
+                if let Some(status) = connected_now {
                     v.remember_name(&key);
-                    v.sample_battery(&key);
+                    v.sample_battery(&key, false);
+                    v.mouse_is_back(&key, cx);
                     v.sync_running_profiles(cx);
+                    if matches!(v.host_tries.get(&key), Some(host_reapply::HostTry::Failed(_))) {
+                        v.host_tries.remove(&key);
+                    }
+                    v.reapply_host(&key, Some(&status), cx);
                 }
                 v.refresh_presence(cx);
                 cx.notify();
@@ -1258,8 +1373,23 @@ impl AppView {
         }))
     }
 
+    /// Every connected device (mice and wireless keyboards) with its readout,
+    /// used by battery sampling, periodic refresh, and battery alerts.
+    pub(super) fn connected_battery_devices(&self) -> Vec<(String, &DeviceReadout)> {
+        self.devices
+            .tiles
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| self.wired_twin(*i).is_none())
+            .filter_map(|(_, t)| match &t.status {
+                TileStatus::Connected(r) => Some((t.key.clone(), r)),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Every connected mouse with its readout, in list order. Keyboards are left
-    /// out: game profiles, presence and battery history are for mice.
+    /// out: game profiles and presence are for mice.
     pub(super) fn connected_devices(&self) -> Vec<(String, &DeviceReadout)> {
         self.devices
             .tiles
@@ -1277,7 +1407,25 @@ impl AppView {
 /// disconnect, vanished interface) rather than a device-level rejection.
 /// Following such a failure with a `read_back` `connect()` only stacks
 /// another full open timeout on top of an already-unreachable device (#85).
-fn is_transport_failure(error: &str) -> bool {
+fn should_wait_receiver_retry(key: &str, tiles: &[(&str, bool, bool)]) -> bool {
+    let base = key.split(['#', '/']).next().unwrap_or(key);
+    let keyboard_key = format!("{key}/keyboard");
+    let has_keyboard_on_this_key = tiles
+        .iter()
+        .any(|&(k, keyboard, connected)| keyboard && connected && k == keyboard_key);
+    if !has_keyboard_on_this_key {
+        return false;
+    }
+    tiles.iter().any(|&(k, keyboard, connected)| {
+        !keyboard && connected && k != key && k.split(['#', '/']).next() == Some(base)
+    })
+}
+
+/// True when a write failed at the transport/open layer (timeout, USB
+/// disconnect, vanished interface) rather than a device-level rejection.
+/// Following such a failure with a `read_back` `connect()` only stacks
+/// another full open timeout on top of an already-unreachable device (#85).
+pub(super) fn is_transport_failure(error: &str) -> bool {
     let lower = error.to_ascii_lowercase();
     lower.contains("timed out")
         || lower.contains("disconnected")
@@ -1292,6 +1440,17 @@ fn is_transport_failure(error: &str) -> bool {
         || lower.contains("runtime stopped")
 }
 
+/// Display form of a stored `TileStatus::Failed` error. Stored errors stay
+/// in English so classification (`is_sleep_timeout_error`) is
+/// language-independent; the one wrapper this app adds itself is
+/// translated here, at render time.
+pub(super) fn display_failed_error(error: &str) -> String {
+    match error.strip_prefix("The mouse did not answer: ") {
+        Some(rest) => crate::ui_format!("The mouse did not answer: {rest}", "Мышь не ответила. {rest}"),
+        None => error.to_string(),
+    }
+}
+
 /// True when a connect/read error indicates a wireless mouse is asleep or out
 /// of range rather than physically gone (e.g. Razer receiver `status 0x04`
 /// timeout, Logitech "asleep" / "out of range", or "did not answer").
@@ -1303,21 +1462,71 @@ pub(super) fn is_sleep_timeout_error(error: &str) -> bool {
         || lower.contains("did not answer")
 }
 
+pub(super) fn is_via_error(error: &str) -> bool {
+    [
+        "Keyboard did not answer VIA command 0x",
+        "The keyboard does not implement VIA command 0x",
+        "Keyboard disconnected.",
+        "Not a VIA raw HID interface.",
+    ]
+    .iter()
+    .any(|text| error.contains(text))
+}
+
+pub(super) fn asleep(keyboard: bool, error: &str) -> bool {
+    is_sleep_timeout_error(error) && !(keyboard && is_via_error(error))
+}
+
+fn writes_into_profile(action: &str, writable: bool, mode: Option<&str>, none_stored: bool) -> bool {
+    matches!(action, "dpi" | "pollingRate" | "liftOff") && writable && mode == Some("Onboard") && !none_stored
+}
+
 /// What a live setting is called in a "saved" message.
 fn setting_name(action: &str) -> &'static str {
-    match action {
+    crate::i18n::text(match action {
         "dpi" => "DPI",
         "pollingRate" => "Polling rate",
         "liftOff" => "Lift-off distance",
         "surface" => "Surface mode",
         "lighting" => "Lighting",
         _ => "Setting",
-    }
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{is_sleep_timeout_error, is_transport_failure};
+    use super::{
+        asleep, is_sleep_timeout_error, is_transport_failure, should_wait_receiver_retry, writes_into_profile,
+    };
+
+    #[test]
+    fn receiver_retry_waits_only_for_keyboard_function_with_sibling_mouse() {
+        // Multi-function receiver: keyboard on fam2, mouse already connected on fam1 -> wait.
+        let split = [
+            ("046d:c547#fam1", false, true),
+            ("046d:c547#fam2/keyboard", true, true),
+        ];
+        assert!(should_wait_receiver_retry("046d:c547#fam2", &split));
+
+        // Shared single-function receiver: keyboard connected, no sibling mouse -> keep probing.
+        let shared = [("046d:c547/keyboard", true, true)];
+        assert!(!should_wait_receiver_retry("046d:c547", &shared));
+
+        // Two independent receivers of the same VID:PID, no keyboard on the sleeping one -> keep probing.
+        let two_mice = [("046d:c547#fam1", false, true)];
+        assert!(!should_wait_receiver_retry("046d:c547#fam2", &two_mice));
+    }
+
+    #[test]
+    fn a_live_write_on_an_onboard_mouse_with_no_stored_profiles_is_not_a_profile_write() {
+        assert!(writes_into_profile("dpi", true, Some("Onboard"), false));
+        assert!(writes_into_profile("liftOff", true, Some("Onboard"), false));
+        assert!(!writes_into_profile("dpi", true, Some("Onboard"), true));
+        assert!(!writes_into_profile("pollingRate", true, Some("Onboard"), true));
+        assert!(!writes_into_profile("dpi", false, Some("Onboard"), false));
+        assert!(!writes_into_profile("dpi", true, Some("Host"), false));
+        assert!(!writes_into_profile("surface", true, Some("Onboard"), false));
+    }
 
     #[test]
     fn recognizes_wireless_sleep_timeouts() {
@@ -1325,6 +1534,16 @@ mod tests {
         assert!(is_sleep_timeout_error("Mouse is asleep or out of range"));
         assert!(is_sleep_timeout_error("The mouse did not answer. Move it or click a button."));
         assert!(!is_sleep_timeout_error("HidD_SetFeature: (0x00000001) Incorrect function."));
+    }
+
+    #[test]
+    fn only_a_via_keyboard_that_does_not_answer_is_not_asleep() {
+        assert!(!asleep(true, "Keyboard did not answer VIA command 0x2."));
+        assert!(asleep(true, "The Logitech keyboard is switched off or out of range."));
+        assert!(asleep(true, "The Logitech keyboard did not answer feature 0x5 function 0x1."));
+        assert!(asleep(true, "Class 0x00 command 0x81 returned status 0x04"));
+        assert!(asleep(false, "The mouse did not answer. Move it or click a button."));
+        assert!(asleep(false, "Class 0x00 command 0x81 returned status 0x04"));
     }
 
     #[test]

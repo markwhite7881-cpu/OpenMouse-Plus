@@ -1,12 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import {
-  decodeViaMacro, describeViaKeycode, encodeViaMacro, evaluateViaCondition, joinViaMacros, parseViaDefinition, parseViaMacroExpression,
-  parseViaMenus, viaActiveKeys, viaKeycodeFromLayoutName, viaKeycodePicker, viaKeycodeToLayoutName, viaLayoutChoices, viaMacroToExpression,
+  decodeViaMacro, describeViaKeycode, encodeViaMacro, evaluateViaCondition, joinViaMacros, normalizeRawViaDefinition, parseViaDefinition, parseViaMacroExpression,
+  parseViaMenus, viaActiveKeys, viaComposeKeycode, viaKeycodeFromLayoutName, viaKeycodePicker, viaKeycodeToLayoutName, viaLayoutChoices, viaMacroToExpression,
   viaNumberToBytes, viaPackLayoutChoices, viaValueToNumber, VIA_MACRO_DELAY_PROTOCOL, VIA_MACRO_MAX_DELAY_MS, type ViaDefinition, type ViaKeycodeGroupId,
   type ViaMacroAction, type ViaMenuItem,
 } from "@openmouse/keyboard-protocol/via";
 import { hidUsage } from "./keys";
-import { MODIFIERS, nameOf, numbered, type MacroStep } from "./macros";
+import { MODIFIERS, nameOf, numbered, PAUSE, type MacroStep } from "./macros";
 import type { HidInterfaceInfo } from "./native-hid/tauri-hid-device";
 
 export const VIA_FEATURES = { remap: true, noSave: true };
@@ -38,6 +38,24 @@ export async function viaDefinition(info: HidInterfaceInfo): Promise<ViaDefiniti
   return definition;
 }
 
+async function useDefinition(info: HidInterfaceInfo, text: string | null) {
+  let saved: string | null = null;
+  if (text !== null) {
+    try {
+      const definition = normalizeRawViaDefinition(JSON.parse(text));
+      parseViaDefinition(definition);
+      saved = JSON.stringify(definition);
+    } catch {
+      throw new Error("That file is not a VIA layout definition.");
+    }
+  }
+  await invoke("via_definition_save", { vendorId: info.vendorId, productId: info.productId, text: saved });
+  const id = `${info.vendorId}:${info.productId}`;
+  definitions.delete(id);
+  missing.delete(id);
+  return true;
+}
+
 async function context(client: any, info: HidInterfaceInfo) {
   const via = (await client.readStatus()).via;
   if (!via?.layerCount) throw new Error("The keyboard did not report its VIA layers.");
@@ -46,6 +64,22 @@ async function context(client: any, info: HidInterfaceInfo) {
   const label = (code: number) => describeViaKeycode(code, via.protocolVersion, definition.customKeycodes).label;
   const choices = via.layoutOptions == null ? [] : viaLayoutChoices(definition.labels, via.layoutOptions);
   return { via, definition, label, choices };
+}
+
+/**
+ * The panel draws keys as upright boxes, so a key rotated in the definition
+ * (`r` degrees around `rx`,`ry`, as on Alice and other ergo layouts) is placed
+ * with its centre where the rotated key's centre lands. Without this the
+ * rotated clusters are drawn at their unrotated positions and overlap.
+ */
+export function placeRotated(key: { x: number; y: number; w: number; h: number; r: number; rx: number; ry: number }): { x: number; y: number } {
+  if (!key.r) return { x: key.x, y: key.y };
+  const rad = (key.r * Math.PI) / 180;
+  const dx = key.x + key.w / 2 - key.rx;
+  const dy = key.y + key.h / 2 - key.ry;
+  const cx = key.rx + dx * Math.cos(rad) - dy * Math.sin(rad);
+  const cy = key.ry + dx * Math.sin(rad) + dy * Math.cos(rad);
+  return { x: cx - key.w / 2, y: cy - key.h / 2 };
 }
 
 async function readKeys(client: any, info: HidInterfaceInfo, wanted: number) {
@@ -58,7 +92,8 @@ async function readKeys(client: any, info: HidInterfaceInfo, wanted: number) {
     .filter((key) => key.row >= 0)
     .map((key) => {
       const code = codes[key.row * definition.matrix.cols + key.col] ?? 0;
-      return { row: key.row, col: key.col, x: key.x, y: key.y, w: key.w, h: key.h, code, label: label(code), standard: code, standardLabel: "" };
+      const { x, y } = placeRotated(key);
+      return { row: key.row, col: key.col, x, y, w: key.w, h: key.h, code, label: label(code), standard: code, standardLabel: "" };
     });
   const encoders = [...new Set(active.filter((key) => key.encoder !== undefined).map((key) => key.encoder!))].sort((a, b) => a - b);
   const bottom = Math.max(0, ...keys.map((key) => key.y + key.h));
@@ -77,6 +112,7 @@ async function readKeys(client: any, info: HidInterfaceInfo, wanted: number) {
   return {
     layer,
     layers: via.layerCount,
+    compose: true,
     width: Math.max(definition.width, encoders.length * 2.25),
     keys,
     categories: groups
@@ -85,13 +121,37 @@ async function readKeys(client: any, info: HidInterfaceInfo, wanted: number) {
   };
 }
 
+const LEFT_MOD = /MOD_L(?:CTL|SFT|ALT|GUI)|\b(?:L(?:CTL|SFT|ALT|GUI)|[CSAG]|MEH|HYPR)\(/i;
+const RIGHT_MOD = /MOD_R(?:CTL|SFT|ALT|GUI)|\bR(?:CTL|SFT|ALT|GUI)\(/i;
+
+function targetLayer(code: number, protocolVersion: number): number {
+  if (code >= 0x4000 && code <= 0x4fff) return (code >> 8) & 0x0f;
+  return Number(/^(?:TO|MO|DF|TG|OSL|TT)\((\d+)\)$/.exec(viaKeycodeToLayoutName(code, protocolVersion))?.[1] ?? -1);
+}
+
+export function viaWantedCode(args: any, via: { protocolVersion: number; layerCount: number }): number {
+  let code = args.code;
+  if (typeof args.text === "string") {
+    code = viaKeycodeFromLayoutName(args.text, via.protocolVersion);
+    if (code === null || (LEFT_MOD.test(args.text) && RIGHT_MOD.test(args.text))) throw new RangeError("That is not a keycode VIA knows.");
+  } else if (args.hold) {
+    if (!Number.isInteger(code) || code < 4 || code > 0xff) throw new RangeError("Only ordinary keys can do something else when held.");
+    const { layer, mods } = args.hold;
+    code = viaComposeKeycode(layer === undefined ? { kind: "modTap", mods, key: code } : { kind: "layerTap", layer, key: code }, via.protocolVersion);
+  }
+  if (Number.isInteger(code) && targetLayer(code, via.protocolVersion) >= via.layerCount) throw new RangeError("The keyboard doesn't have that layer.");
+  return code;
+}
+
 async function setKey(client: any, info: HidInterfaceInfo, args: any) {
-  const { layer, row, col, code } = args;
+  const { layer, row, col } = args;
   const { via, definition, label } = await context(client, info);
-  if (![layer, row, col, code].every(Number.isInteger) || layer < 0 || layer >= via.layerCount || code < 0 || code > 0xffff) {
+  const code = viaWantedCode(args, via);
+  if (![layer, row, col, code].every(Number.isInteger) || row < 0 || col < 0 || layer < 0 || layer >= via.layerCount || code < 0 || code > 0xffff) {
     throw new RangeError("That key can't be assigned.");
   }
   if (row >= ENCODER_ROW) {
+    if (col > 1 || !encoderIds(definition).includes(row - ENCODER_ROW)) throw new RangeError("That key can't be assigned.");
     const confirmed = await client.setEncoder(layer, row - ENCODER_ROW, col === 1, code);
     return { row, col, code: confirmed, label: `${col === 1 ? "↻" : "↺"} ${label(confirmed)}` };
   }
@@ -108,6 +168,9 @@ export async function viaOp(client: any, info: HidInterfaceInfo, op: string, arg
       return setKey(client, info, args);
     case "save":
       return true;
+    case "useDefinition":
+      if (args?.text !== null && typeof args?.text !== "string") throw new Error("That file is not a VIA layout definition.");
+      return useDefinition(info, args.text);
     default:
       throw new Error(`Unknown keyboard operation ${op}`);
   }
@@ -180,7 +243,7 @@ export async function viaSections(client: any, info: HidInterfaceInfo) {
       if (controls.length) lighting.push({ title: section.label && section.label !== menu.label ? `${menu.label}: ${section.label}` : menu.label, controls });
     }
   }
-  if (definition.labels.length) {
+  if (definition.labels.length && via.layoutOptions != null) {
     sections.push({
       title: "Layout",
       controls: definition.labels.map((label, index) => Array.isArray(label)
@@ -273,10 +336,10 @@ export async function viaWrite(client: any, info: HidInterfaceInfo, id: string, 
   }
   const layout = /^via\.layout\.(\d+)$/.exec(id);
   if (layout) {
-    const { definition, choices } = await context(client, info);
+    const { via, definition, choices } = await context(client, info);
     const index = Number(layout[1]);
     const label = definition.labels[index];
-    if (label === undefined) throw new RangeError("That layout option doesn't exist.");
+    if (label === undefined || via.layoutOptions == null) throw new RangeError("That layout option doesn't exist.");
     const next = [...choices];
     next[index] = typeof value === "boolean" ? Number(value) : Number(value);
     await client.setLayoutOptions(viaPackLayoutChoices(definition.labels, next));
@@ -337,7 +400,7 @@ function toSteps(actions: ViaMacroAction[]): MacroStep[] {
   };
   for (const action of actions) {
     if (action.type === "delay") {
-      if (!steps.length) throw new Error("This macro starts with a pause, which this editor can't keep. Edit it in VIA so a key comes first.");
+      if (!steps.length) steps.push({ key: PAUSE, down: false, delay: 0 });
       steps[steps.length - 1]!.delay += action.ms;
     } else if (action.type === "tap") {
       press(action.keycode, true);
@@ -378,7 +441,7 @@ export async function viaMacroOp(client: any, op: string, args: any): Promise<un
   if (!delays && steps.some((step) => step.delay > 0)) throw new RangeError("This keyboard's firmware can't store pauses. Set every delay to 0.");
   const actions: ViaMacroAction[] = [];
   for (const step of steps) {
-    actions.push({ type: step.down ? "down" : "up", keycode: usageOf(step.key) });
+    if (step.key !== PAUSE) actions.push({ type: step.down ? "down" : "up", keycode: usageOf(step.key) });
     for (let left = step.delay; left > 0; left -= VIA_MACRO_MAX_DELAY_MS) actions.push({ type: "delay", ms: Math.min(VIA_MACRO_MAX_DELAY_MS, left) });
   }
   const next = macros.macros.map((bytes: number[]) => [...bytes]);

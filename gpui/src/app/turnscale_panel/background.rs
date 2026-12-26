@@ -136,7 +136,7 @@ impl AppView {
             .settings
             .turnscale_reference_cm
             .filter(|v| v.is_finite() && *v > 0.)?;
-        if candidate.pid == 0
+        if !self.unambiguous_mouse(device) || candidate.pid == 0
             || !candidate.path.is_absolute()
             || !self.games.iter().any(|g| &g.id == reference)
             || self
@@ -165,7 +165,7 @@ impl AppView {
                 g.running
                     && self
                         .profile_for(&g.id, device)
-                        .is_some_and(|p| p.auto_apply && p.is_meaningful())
+                        .is_some_and(|p| p.auto_apply && p.is_meaningful() && self.in_force(&g.id, &p))
             })
         {
             return None;
@@ -192,6 +192,7 @@ impl AppView {
         candidate: Option<Candidate>,
         cx: &mut Context<Self>,
     ) {
+        self.check_transfer_tick(candidate.as_ref(), cx);
         let target = candidate
             .as_ref()
             .and_then(|front| self.background_target(front));
@@ -242,6 +243,7 @@ impl AppView {
             matched,
             Some(gain),
             saved_sensitivity,
+            CheckMode::Background,
             cx,
         );
     }
@@ -287,6 +289,7 @@ mod tests {
             brand: String::new(),
             display_brand: String::new(),
             keyboard: false,
+            stock_art: None,
             art: None,
             status: TileStatus::Connected(readout),
         });

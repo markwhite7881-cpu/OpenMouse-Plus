@@ -33,6 +33,8 @@ pub const MAX_VIBRANCY: f32 = 200.0;
 pub struct KnownDevice {
     pub name: String,
     pub brand: String,
+    #[serde(default)]
+    pub driver: String,
 }
 
 /// User-selected presentation for one HID device.
@@ -146,6 +148,18 @@ struct StoredSettings {
     /// Percentage at or below which a low-battery alert fires.
     #[serde(default = "default_low_battery_threshold")]
     low_battery_threshold: u8,
+    #[serde(default = "default_true")]
+    tray_battery_estimate: bool,
+    #[serde(default = "default_true")]
+    full_charge_alert: bool,
+    #[serde(default)]
+    battery_autopilot_enabled: bool,
+    #[serde(default = "default_low_battery_threshold")]
+    autopilot_low_battery_threshold: u8,
+    #[serde(default = "default_autopilot_saver_hz")]
+    autopilot_saver_polling_hz: u32,
+    #[serde(default = "default_true")]
+    autopilot_notifications: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     turnscale_reference_cm: Option<f64>,
     /// Explicit opt-in, bound to the reference game's id and exact mouse key.
@@ -160,6 +174,9 @@ struct StoredSettings {
 
 fn default_tray_battery_theme() -> String {
     TrayBatteryTheme::default().as_str().to_string()
+}
+fn default_autopilot_saver_hz() -> u32 {
+    500
 }
 fn default_low_battery_threshold() -> u8 {
     20
@@ -221,6 +238,12 @@ impl Default for StoredSettings {
             tray_pinned: false,
             low_battery_alert: true,
             low_battery_threshold: default_low_battery_threshold(),
+            tray_battery_estimate: true,
+            full_charge_alert: true,
+            battery_autopilot_enabled: false,
+            autopilot_low_battery_threshold: default_low_battery_threshold(),
+            autopilot_saver_polling_hz: default_autopilot_saver_hz(),
+            autopilot_notifications: true,
             turnscale_reference_cm: None,
             turnscale_auto_reference: None,
             auto_check_updates: true,
@@ -274,6 +297,12 @@ pub struct Settings {
     pub tray_pinned: bool,
     pub low_battery_alert: bool,
     pub low_battery_threshold: u8,
+    pub tray_battery_estimate: bool,
+    pub full_charge_alert: bool,
+    pub battery_autopilot_enabled: bool,
+    pub autopilot_low_battery_threshold: u8,
+    pub autopilot_saver_polling_hz: u32,
+    pub autopilot_notifications: bool,
     pub turnscale_reference_cm: Option<f64>,
     pub turnscale_auto_reference: Option<(String, String)>,
     pub auto_check_updates: bool,
@@ -374,6 +403,12 @@ impl Settings {
             tray_pinned: stored.tray_pinned,
             low_battery_alert: stored.low_battery_alert,
             low_battery_threshold: stored.low_battery_threshold.clamp(5, 50),
+            tray_battery_estimate: stored.tray_battery_estimate,
+            full_charge_alert: stored.full_charge_alert,
+            battery_autopilot_enabled: stored.battery_autopilot_enabled,
+            autopilot_low_battery_threshold: stored.autopilot_low_battery_threshold.clamp(10, 40),
+            autopilot_saver_polling_hz: stored.autopilot_saver_polling_hz.clamp(125, 1000),
+            autopilot_notifications: stored.autopilot_notifications,
             turnscale_reference_cm: reference_cm,
             turnscale_auto_reference: stored.turnscale_auto_reference.filter(|(game, mouse)| {
                 reference_cm.is_some() && !game.trim().is_empty() && !mouse.trim().is_empty()
@@ -432,6 +467,12 @@ impl Settings {
             tray_pinned: self.tray_pinned,
             low_battery_alert: self.low_battery_alert,
             low_battery_threshold: self.low_battery_threshold,
+            tray_battery_estimate: self.tray_battery_estimate,
+            full_charge_alert: self.full_charge_alert,
+            battery_autopilot_enabled: self.battery_autopilot_enabled,
+            autopilot_low_battery_threshold: self.autopilot_low_battery_threshold,
+            autopilot_saver_polling_hz: self.autopilot_saver_polling_hz,
+            autopilot_notifications: self.autopilot_notifications,
             turnscale_reference_cm: self.turnscale_reference_cm,
             turnscale_auto_reference: self.turnscale_auto_reference.clone(),
             auto_check_updates: self.auto_check_updates,

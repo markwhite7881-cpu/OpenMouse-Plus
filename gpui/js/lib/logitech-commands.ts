@@ -19,12 +19,15 @@ const MEDIA = "Media: ";
 const shortcut = (label: string, keys: string) => ({ value: KEY + keys, label: `${label}  ${keys}` });
 const key = (keys: string) => ({ value: KEY + keys, label: keys });
 const media = (label: string, usage: number) => ({ value: `${MEDIA}${usage}`, label });
-const actions = (...names: LogitechButtonAction[]) => names.map((name) => ({ value: name, label: name }));
+const actions = (...names: string[]) =>
+  names
+    .filter((name) => (LOGITECH_BUTTON_ACTIONS as readonly string[]).includes(name))
+    .map((name) => ({ value: name, label: name }));
 
 export const LOGITECH_COMMANDS: readonly CommandSection[] = [
-  { title: "Mouse", options: actions("Left click", "Right click", "Middle click", "Back", "Forward", "Tilt left", "Tilt right", "Disabled") },
+  { title: "Mouse", options: actions("Left click", "Right click", "Middle click", "Back", "Forward", "Tilt left", "Tilt right", "Scroll up", "Scroll down", "Disabled") },
   { title: "DPI", options: actions("Next DPI", "Previous DPI", "Cycle DPI", "Default DPI", "DPI Shift") },
-  { title: "Profiles", options: actions("Next profile", "Previous profile", "Cycle profiles", "G-Shift", "Battery indicator") },
+  { title: "Profiles", options: actions("Next profile", "Previous profile", "Cycle profiles", "G-Shift", "Toggle performance mode", "Host button", "Battery indicator") },
   {
     title: "Editing",
     options: [
@@ -72,6 +75,10 @@ export const LOGITECH_COMMANDS: readonly CommandSection[] = [
 /** The command string for a page value, as the driver's binding. */
 export function bindingFor(value: string): LogitechButtonBinding {
   if (value.startsWith(KEY)) {
+    const keys = value.slice(KEY.length).split("+");
+    if (keys.every((k) => k in MODIFIER_BITS)) {
+      return { kind: "keyboard", key: 0, modifiers: keys.reduce((bits, k) => bits | MODIFIER_BITS[k], 0) };
+    }
     const { modifiers, usage } = parseShortcut(value);
     return { kind: "keyboard", key: usage, modifiers };
   }
@@ -91,26 +98,27 @@ const NAMES = new Map<number, string>([
     BracketRight: 0x30, Backslash: 0x31, Semicolon: 0x33, Quote: 0x34, Backquote: 0x35, Comma: 0x36, Period: 0x37,
     Slash: 0x38, CapsLock: 0x39, PrintScreen: 0x46, ScrollLock: 0x47, Pause: 0x48, Insert: 0x49, Home: 0x4a,
     PageUp: 0x4b, Delete: 0x4c, End: 0x4d, PageDown: 0x4e, ArrowRight: 0x4f, ArrowLeft: 0x50, ArrowDown: 0x51,
-    ArrowUp: 0x52, NumLock: 0x53,
+    ArrowUp: 0x52, NumLock: 0x53, IntlBackslash: 0x64,
   }).map(([name, usage]): [number, string] => [usage, name]),
 ]);
 
 /**
  * A stored assignment as a page value. `raw` is the 4-byte record: a shortcut is
  * 80 02 <modifiers> <key>, a media key 80 03 <usage hi> <usage lo>, a macro
- * 00 <button> <sector> 00. Anything else stays "Custom".
+ * 00 <sector> 00 00. Anything else stays "Custom".
  */
 export function commandFor(action: string, raw: readonly number[]): string {
   if (action !== "Custom") return action;
   if (raw[0] === 0x80 && raw[1] === 0x02) {
-    const name = NAMES.get(raw[3] ?? 0);
+    const alone = (raw[3] ?? 0) === 0 && ((raw[2] ?? 0) & 0x0f) !== 0;
+    const name = alone ? "" : NAMES.get(raw[3] ?? 0);
     // Right-hand modifiers (0x10-0x80) have no name here; showing the key
     // without them would be wrong, and saving it back would drop them.
-    if (!name || ((raw[2] ?? 0) & 0xf0) !== 0) return "Custom";
+    if ((!name && !alone) || ((raw[2] ?? 0) & 0xf0) !== 0) return "Custom";
     const held = Object.entries(MODIFIER_BITS).filter(([, bit]) => ((raw[2] ?? 0) & bit) !== 0).map(([mod]) => mod);
-    return KEY + [...held, name].join("+");
+    return KEY + (alone ? held : [...held, name]).join("+");
   }
   if (raw[0] === 0x80 && raw[1] === 0x03) return `${MEDIA}${((raw[2] ?? 0) << 8) | (raw[3] ?? 0)}`;
-  if (raw[0] === 0x00 && (raw[2] ?? 0) > 0) return "Macro";
+  if (raw[0] === 0x00 && ((raw[1] ?? 0) > 0 || (raw[2] ?? 0) > 0)) return "Macro";
   return "Custom";
 }

@@ -1,6 +1,6 @@
 //! A keyboard's actuation, key and lighting tabs: the board drawn from its own
 //! layout, with the settings of what is selected under it. The data and every
-//! change come from `js/keyboard-wuque.ts`.
+//! change come from the selected keyboard driver.
 
 use crate::app::widgets::ui_text;
 use super::*;
@@ -8,6 +8,7 @@ use gpui_kit::component::input::{Input, InputEvent};
 
 mod actuation;
 mod lighting_preview;
+mod via;
 use super::widgets::panel;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -70,7 +71,7 @@ pub(super) struct TriggerMode {
     label: String,
 }
 
-/// One actuation setting a board offers, with its range in mm.
+/// Missing units denote millimetres. An explicit empty unit is a raw value.
 #[derive(Debug, Clone, Deserialize)]
 pub(super) struct Field {
     id: String,
@@ -78,24 +79,35 @@ pub(super) struct Field {
     hint: String,
     min: f64,
     max: f64,
+    step: Option<f64>,
+    unit: Option<String>,
+    reset: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub(super) struct Board {
     layer: u8,
     layers: u8,
     width: f32,
     keys: Vec<Key>,
     categories: Vec<Category>,
-    /// The settings and ranges this board has; the Wuque Studio ones when empty.
+    /// Wuque omits this field. Some Wooting firmware exposes modes only.
     #[serde(default)]
-    fields: Vec<Field>,
+    fields: Option<Vec<Field>>,
     /// What the layers are called; "Layer N" where a board does not say.
     #[serde(default, rename = "layerNames")]
     layer_names: Vec<String>,
     /// How a key can trigger; a key's own is the "mode" among its settings.
     #[serde(default)]
     modes: Vec<TriggerMode>,
+    #[serde(rename = "modeTitle")]
+    mode_title: Option<String>,
+    #[serde(rename = "modeHint")]
+    mode_hint: Option<String>,
+    #[serde(rename = "actuationReadOnly")]
+    actuation_read_only: Option<String>,
+    #[serde(default)]
+    compose: bool,
     /// Changes are in the keyboard as soon as they are made, so nothing needs saving.
     #[serde(default)]
     stored: bool,
@@ -105,12 +117,14 @@ pub(super) struct Board {
 
 impl Board {
     fn fields(&self) -> Vec<Field> {
-        if !self.fields.is_empty() {
-            return self.fields.clone();
+        if let Some(fields) = &self.fields {
+            return fields.clone();
         }
         FIELDS
             .iter()
-            .map(|&(id, name, hint, min, max)| Field { id: id.into(), name: name.into(), hint: hint.into(), min, max })
+            .map(|&(id, name, hint, min, max)| Field {
+                id: id.into(), name: name.into(), hint: hint.into(), min, max, step: None, unit: None, reset: None,
+            })
             .collect()
     }
 }
@@ -207,6 +221,7 @@ pub(super) struct KeyboardPanel {
     draft: BTreeMap<String, f64>,
     sliders: BTreeMap<String, (Entity<SliderState>, Subscription)>,
     assignment_search: Option<(Entity<InputState>, Subscription)>,
+    via: via::Editor,
     preview_started: Option<std::time::Instant>,
     choosing_effect: bool,
     lighting_presses: BTreeMap<(u8, u8), std::time::Instant>,
@@ -260,16 +275,16 @@ impl KeyboardPanel {
     pub(super) fn drop_board(&mut self) {
         self.stop_live();
         self.board = None;
+        self.via = via::Editor::default();
+        self.sliders.clear();
         self.writing_lights = None;
         self.busy = false;
         self.round += 1;
     }
 
     pub(super) fn forget_device_data(&mut self) {
-        self.stop_live();
-        self.board = None;
+        self.drop_board();
         self.lights = None;
-        self.writing_lights = None;
         self.lighting_presses.clear();
         self.matrix_sampler = None;
         self.matrix_unavailable = false;
@@ -283,6 +298,8 @@ impl KeyboardPanel {
         self.stop_live();
         self.selected.clear();
         self.draft.clear();
+        self.sliders.clear();
+        self.via.clear_assignment();
         self.error = None;
     }
 
@@ -309,11 +326,6 @@ fn hsla_rgb(colour: Hsla) -> [u8; 3] {
     let rgb = Rgba::from(colour);
     let part = |c: f32| (c.clamp(0.0, 1.0) * 255.0).round() as u8;
     [part(rgb.r), part(rgb.g), part(rgb.b)]
-}
-
-/// A step from `from`, kept in range and on whole hundredths.
-fn nudged(from: f64, by: f64, min: f64, max: f64) -> f64 {
-    (((from + by) * 100.0).round() / 100.0).clamp(min, max)
 }
 
 impl AppView {
@@ -441,8 +453,15 @@ impl AppView {
     }
 
     fn load_layer(&mut self, layer: u8, cx: &mut Context<Self>) {
+        if self.is_via_keyboard() {
+            self.keyboard.via.saved = self.devices.open.as_deref().is_some_and(crate::hid::has_saved_via_definition);
+        }
         self.keyboard_run("keys", json!({ "layer": layer }), cx, |v, value, _| {
             let board: Board = serde_json::from_value(value).map_err(|e| e.to_string())?;
+            v.keyboard.via.clear_assignment();
+            if v.keyboard.category >= board.categories.len() {
+                v.keyboard.category = 0;
+            }
             if v.keyboard.board.is_none() && v.keyboard.selected.is_empty() && v.devices.tab == DeviceTab::Actuation {
                 if let Some(key) = KeyboardPanel::initial_key(&board) { v.keyboard.selected.insert(key); }
             }
@@ -452,7 +471,9 @@ impl AppView {
     }
 
     fn apply_actuation(&mut self, cx: &mut Context<Self>) {
-        if self.keyboard.draft.is_empty() || self.keyboard.selected.is_empty() {
+        if self.keyboard.draft.is_empty() || self.keyboard.selected.is_empty()
+            || self.keyboard.board.as_ref().is_none_or(|board| board.actuation_read_only.is_some())
+        {
             return;
         }
         let keys: Vec<[u8; 2]> = self.keyboard.selected.iter().map(|&(r, c)| [r, c]).collect();
@@ -480,14 +501,39 @@ impl AppView {
     }
 
     fn assign_key(&mut self, row: u8, col: u8, code: u32, cx: &mut Context<Self>) {
+        self.send_key(row, col, json!({ "code": code }), cx);
+    }
+
+    pub(super) fn confirm_keyboard_key(&mut self, device: &str, layer: u8, row: u8, col: u8, code: u32, cx: &mut Context<Self>) {
+        if self.devices.open.as_deref() != Some(device) || self.devices.tab != DeviceTab::Keys
+            || !self.keyboard.board.as_ref().is_some_and(|b| b.layer == layer)
+            || !self.keyboard.selected.contains(&(row, col))
+        {
+            self.show_toast("That device is no longer open. Nothing was changed.", true, cx);
+            return;
+        }
+        self.send_key(row, col, json!({ "code": code, "confirmed": true }), cx);
+    }
+
+    fn send_key(&mut self, row: u8, col: u8, mut args: Value, cx: &mut Context<Self>) {
         let Some(layer) = self.keyboard.board.as_ref().map(|b| b.layer) else { return };
-        self.keyboard_run("setKey", json!({ "layer": layer, "row": row, "col": col, "code": code }), cx, move |v, value, _| {
+        let code = args.get("code").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
+        args["layer"] = json!(layer);
+        args["row"] = json!(row);
+        args["col"] = json!(col);
+        self.keyboard_run("setKey", args, cx, move |v, value, cx| {
+            if let (Some(code), Some(warnings)) = (code, value.get("warnings")) {
+                let warnings: Vec<String> = serde_json::from_value(warnings.clone()).map_err(|e| e.to_string())?;
+                v.ask_before_key(layer, row, col, code, warnings, cx);
+                return Ok(());
+            }
             let done: Choice = serde_json::from_value(value).map_err(|e| e.to_string())?;
             let key = v.keyboard.board.as_mut().and_then(|b| b.keys.iter_mut().find(|k| (k.row, k.col) == (row, col)));
             if let Some(key) = key {
                 key.code = done.code;
                 key.label = done.label;
             }
+            v.keyboard.via.clear_assignment();
             Ok(())
         });
     }
@@ -657,6 +703,9 @@ impl AppView {
         if let Some(error) = &self.keyboard.error {
             col = col.child(self.motion.row(div().text_sm().text_color(cx.theme().danger).child(ui_text(error.clone()))));
         }
+        if tab == DeviceTab::Keys && self.is_via_keyboard() {
+            col = col.child(self.motion.row(self.via_layout_panel(cx)));
+        }
         col.into_any_element()
     }
 
@@ -741,7 +790,7 @@ impl AppView {
 
     fn render_key_assignments(&self, board: &Board, cx: &mut Context<Self>) -> Vec<Div> {
         let muted = cx.theme().muted_foreground;
-        let mut layers = segmented(cx);
+        let mut layers = segmented(cx).flex_wrap();
         for layer in 0..board.layers {
             layers = layers.child(self.chip(
                 format!("kb-layer-{layer}"),
@@ -757,6 +806,7 @@ impl AppView {
             |key| key.code != key.standard,
             cx,
             |this, row, col, _, cx| {
+                this.keyboard.via.clear_assignment();
                 this.keyboard.selected = BTreeSet::from([(row, col)]);
                 cx.notify();
             },
@@ -780,7 +830,7 @@ impl AppView {
         let save = |this: &Self, cx: &mut Context<Self>| (!board.stored).then(|| this.save_button("layout", cx));
         let Some(key) = picked else { return std::iter::once(keys).chain(save(self, cx)).collect() };
         let (row, col, standard, now) = (key.row, key.col, key.standard, key.code);
-        let mut groups = segmented(cx);
+        let mut groups = segmented(cx).flex_wrap();
         for (i, category) in board.categories.iter().enumerate() {
             groups = groups.child(self.chip(
                 format!("kb-category-{i}"),
@@ -807,7 +857,7 @@ impl AppView {
             let code = choice.code;
             choices = choices.child(
                 self.chip(format!("kb-code-{code}"), choice.label.clone(), code == now, cx, move |this, cx| {
-                    this.assign_key(row, col, code, cx)
+                    this.assign_choice(row, col, code, cx)
                 })
                 .bg(Hsla { a: if code == now { 0.22 } else { 0.06 }, ..if code == now { cx.theme().primary } else { cx.theme().foreground } }),
             );
@@ -832,6 +882,7 @@ impl AppView {
                             .on_click(cx.listener(move |this, _, _, cx| this.assign_key(row, col, standard, cx))),
                     )),
             )
+            .when(board.compose, |picker| picker.child(self.via_assignment(board, cx)))
             .children(self.keyboard.assignment_search.as_ref().map(|(input, _)| Input::new(input)
                 .cleanable(true).prefix(Icon::new(IconName::Search).size(px(15.)).text_color(muted))))
             .when(query.is_empty(), |row| row.child(groups))
@@ -1131,20 +1182,13 @@ impl AppView {
 
 #[cfg(test)]
 mod tests {
-    use super::{hsla_rgb, nudged, rgb_hsla, Board, Key, KeyboardPanel, Lights};
+    use super::{hsla_rgb, rgb_hsla, Board, Key, KeyboardPanel, Lights};
     use std::collections::{BTreeMap, BTreeSet};
-
-    #[test]
-    fn steps_stay_in_range_and_on_hundredths() {
-        assert_eq!(nudged(0.1 + 0.2, 0.1, 0.1, 4.0), 0.4);
-        assert_eq!(nudged(0.1, -0.1, 0.1, 4.0), 0.1);
-        assert_eq!(nudged(3.99, 0.1, 0.1, 4.0), 4.0);
-    }
 
     #[test]
     fn a_selection_shows_a_value_only_when_it_agrees() {
         let key = |col: u8, travel: f64| Key { col, actuation: Some(BTreeMap::from([("travel".to_string(), travel)])), ..Default::default() };
-        let board = Board { layer: 0, layers: 4, width: 15.0, keys: vec![key(0, 1.5), key(1, 1.5), key(2, 0.4)], categories: Vec::new(), fields: Vec::new(), modes: Vec::new(), layer_names: Vec::new(), stored: false, live_travel: false };
+        let board = Board { layers: 4, width: 15.0, keys: vec![key(0, 1.5), key(1, 1.5), key(2, 0.4)], ..Default::default() };
         let mut panel = KeyboardPanel { board: Some(board), selected: BTreeSet::from([(0, 0), (0, 1)]), ..Default::default() };
         assert_eq!(panel.shared("travel"), Some(1.5));
         panel.selected.insert((0, 2));

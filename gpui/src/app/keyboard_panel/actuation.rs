@@ -1,6 +1,43 @@
 use super::*;
 use std::time::Instant;
 
+impl Field {
+    fn step(&self) -> f64 {
+        self.step.filter(|step| step.is_finite() && *step > 0.).unwrap_or(0.01)
+    }
+
+    // A slider moves in integer ticks. Only convert to the driver's units at
+    // its boundary, including the last tick of a range with a fractional step.
+    fn tick(&self, value: f64) -> f32 {
+        (value / self.step()).round() as f32
+    }
+
+    fn value_at(&self, tick: f32) -> f64 {
+        let value = f64::from(tick.round()) * self.step();
+        ((value * 1e6).round() / 1e6).clamp(self.min, self.max)
+    }
+
+    fn number(&self, value: f64) -> String {
+        let digits = if self.step() >= 1. { 0 } else {
+            (2..=6).find(|&p| {
+                let n = self.step() * 10_f64.powi(p);
+                (n - n.round()).abs() < 1e-7
+            }).unwrap_or(6) as usize
+        };
+        let text = format!("{value:.digits$}");
+        if crate::i18n::russian() { text.replace('.', ",") } else { text }
+    }
+
+    fn display(&self, value: f64) -> String {
+        let number = self.number(value);
+        match self.unit.as_deref().unwrap_or("mm") {
+            "" => number,
+            "mm" => crate::ui_format!("{number} mm", "{number} мм"),
+            unit => format!("{number} {unit}"),
+        }
+    }
+}
+
 impl KeyboardPanel {
     pub(super) fn initial_key(board: &Board) -> Option<(u8, u8)> {
         let mut keys = board.keys.iter().filter(|key| key.actuation.is_some());
@@ -43,9 +80,10 @@ impl KeyboardPanel {
     }
 
     fn set_depth(&mut self, field: &str, value: f64) {
-        if self.busy || self.selected.is_empty() {
+        if self.busy || self.selected.is_empty() || self.board.as_ref().is_some_and(|b| b.actuation_read_only.is_some()) {
             return;
         }
+        self.draft.remove(&format!("{field}Reset"));
         if self
             .shared(field)
             .is_some_and(|stored| (stored - value).abs() < 0.0005)
@@ -55,13 +93,13 @@ impl KeyboardPanel {
             self.draft.insert(field.into(), value);
         }
     }
-}
 
-fn mm(value: f64) -> String {
-    if crate::i18n::russian() {
-        format!("{value:.2} мм").replace('.', ",")
-    } else {
-        format!("{value:.2} mm")
+    fn reset_depth(&mut self, field: &str) {
+        if self.busy || self.selected.is_empty() {
+            return;
+        }
+        self.draft.remove(field);
+        self.draft.insert(format!("{field}Reset"), 1.);
     }
 }
 
@@ -76,6 +114,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.prepare_via_editor(window, cx);
         let open = self.page == Page::Overview && self.devices.open.is_some();
         if open && self.devices.tab == DeviceTab::Keys && self.keyboard.board.is_some() {
             if self.keyboard.assignment_search.is_none() {
@@ -100,9 +139,9 @@ impl AppView {
             return;
         };
         for field in board.fields() {
-            let value = (self.keyboard.field_values(board, &field).1 * 100.).round() as f32;
-            let min = (field.min * 100.).round() as f32;
-            let max = (field.max * 100.).round() as f32;
+            let value = field.tick(self.keyboard.field_values(board, &field).1);
+            let min = field.tick(field.min);
+            let max = field.tick(field.max);
             if max <= min {
                 continue;
             }
@@ -128,16 +167,16 @@ impl AppView {
                     if this
                         .keyboard
                         .sliders
-                        .get(&field_id)
+                        .get(&field.id)
                         .is_some_and(|(active, _)| *active == sender)
                     {
                         this.keyboard
-                            .set_depth(&field_id, f64::from(value.end().round()) / 100.);
+                            .set_depth(&field.id, field.value_at(value.end()));
                         cx.notify();
                     }
                 }
             });
-            self.keyboard.sliders.insert(field.id, (slider, sub));
+            self.keyboard.sliders.insert(field_id, (slider, sub));
         }
     }
 
@@ -145,18 +184,22 @@ impl AppView {
         let (shown, from) = self.keyboard.field_values(board, field);
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
-        let value = shown
-            .map(mm)
-            .unwrap_or_else(|| crate::i18n::text("Mixed").to_string());
+        let resetting = self.keyboard.draft.contains_key(&format!("{}Reset", field.id));
+        let value = if resetting {
+            crate::i18n::text("Profile default").to_string()
+        } else {
+            shown.map(|n| field.display(n)).unwrap_or_else(|| crate::i18n::text("Mixed").to_owned())
+        };
         let primary = field.id == "travel";
-        let nudge = |label: &'static str, by: f64, cx: &mut Context<Self>| {
-            let next = nudged(from, by, field.min, field.max);
+        let read_only = board.actuation_read_only.is_some();
+        let nudge = |label: &'static str, by: f32, cx: &mut Context<Self>| {
+            let next = field.value_at(field.tick(from) + by);
             let id = field.id.clone();
             Button::new(SharedString::from(format!("depth-{id}-{label}")))
                 .compact()
                 .ghost()
                 .label(label)
-                .disabled(self.keyboard.busy || (shown.is_some() && (next - from).abs() < 0.0005))
+                .disabled(self.keyboard.busy || read_only || (shown.is_some() && (next - from).abs() < 0.0005))
                 .on_click(cx.listener(move |app, _, _, cx| {
                     app.keyboard.set_depth(&id, next);
                     cx.notify();
@@ -182,40 +225,53 @@ impl AppView {
             .child(
                 h_flex()
                     .gap_2()
+                    .flex_wrap()
                     .items_center()
                     .child(
                         div()
-                            .text_size(px(if primary { 27. } else { 18. }))
+                            .text_size(px(if primary && !resetting { 27. } else { 18. }))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(if self.keyboard.draft.contains_key(&field.id) {
+                            .text_color(if resetting || self.keyboard.draft.contains_key(&field.id) {
                                 cx.theme().primary
                             } else {
                                 fg
                             })
                             .child(value),
                     )
-                    .child(nudge("−", -0.01, cx))
-                    .child(nudge("+", 0.01, cx)),
+                    .child(nudge("−", -1., cx))
+                    .child(nudge("+", 1., cx))
+                    .when_some(field.reset.as_ref(), |row, label| {
+                        let id = field.id.clone();
+                        row.child(Button::new(SharedString::from(format!("kb-{id}-reset")))
+                            .compact().ghost().label(ui_text(label.clone()))
+                            .disabled(self.keyboard.busy || read_only || resetting)
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                app.keyboard.reset_depth(&id);
+                                cx.notify();
+                            })))
+                    }),
             )
             .children(self.keyboard.sliders.get(&field.id).map(|(slider, _)| {
                 Slider::new(slider)
                     .bg(cx.theme().primary)
                     .text_color(fg)
-                    .disabled(self.keyboard.busy)
+                    .disabled(self.keyboard.busy || read_only)
             }))
             .child(
                 h_flex()
                     .justify_between()
                     .text_xs()
                     .text_color(muted)
-                    .child(mm(field.min))
-                    .child(mm(field.max)),
+                    .child(field.display(field.min))
+                    .child(field.display(field.max)),
             )
     }
 
     pub(super) fn render_actuation(&self, board: &Board, cx: &mut Context<Self>) -> Vec<Div> {
         let muted = cx.theme().muted_foreground;
         let count = self.keyboard.selected.len();
+        let fields = board.fields();
+        let travel = fields.iter().find(|f| f.id == "travel");
         let first = board
             .keys
             .iter()
@@ -236,9 +292,10 @@ impl AppView {
                     let keys = board
                         .keys
                         .iter()
+                        .filter(|key| key.actuation.is_some())
                         .filter(|key| {
                             names.is_some_and(|group| {
-                                group.is_empty() || group.contains(&key.standard_label.as_str())
+                                group.is_empty() || group.iter().any(|name| key.standard_label.eq_ignore_ascii_case(name))
                             })
                         })
                         .map(|key| (key.row, key.col))
@@ -250,6 +307,10 @@ impl AppView {
         let grid = self.key_grid(
             board,
             |key| {
+                let field = travel?;
+                if self.keyboard.selected.contains(&(key.row, key.col)) && self.keyboard.draft.contains_key("travelReset") {
+                    return Some(crate::i18n::text("Default").into());
+                }
                 let draft = self
                     .keyboard
                     .selected
@@ -257,19 +318,17 @@ impl AppView {
                     .then(|| self.keyboard.draft.get("travel"))
                     .flatten();
                 let value = draft.or_else(|| key.actuation.as_ref()?.get("travel"))?;
-                let text = format!("{value:.2}");
-                Some(if crate::i18n::russian() {
-                    text.replace('.', ",")
-                } else {
-                    text
-                })
+                Some(field.number(*value))
             },
             |key| {
-                self.keyboard.draft.contains_key("travel")
+                (self.keyboard.draft.contains_key("travel") || self.keyboard.draft.contains_key("travelReset"))
                     && self.keyboard.selected.contains(&(key.row, key.col))
             },
             cx,
             |app, row, col, extend, cx| {
+                if !app.keyboard.board.as_ref().is_some_and(|b| {
+                    b.keys.iter().any(|k| (k.row, k.col) == (row, col) && k.actuation.is_some())
+                }) { return; }
                 let mut keys = if extend {
                     app.keyboard.selected.clone()
                 } else {
@@ -301,13 +360,19 @@ impl AppView {
                     ),
             )
             .child(grid)
-            .child(div().text_xs().text_color(muted).child(crate::i18n::text(
-                "Select a key. Hold Ctrl to select several. Values are in millimetres.",
-            )));
+            .children(board.actuation_read_only.as_ref().map(|reason| {
+                div().text_sm().text_color(cx.theme().foreground).child(ui_text(reason.clone()))
+            }))
+            .child(div().text_xs().text_color(muted).child(crate::i18n::text(if travel.is_some() {
+                "Select a key. Hold Ctrl to select several. Values are in millimetres."
+            } else {
+                "Select a key. Hold Ctrl to select several."
+            })));
         let mut cards = vec![keys];
         if let Some(first) = first {
             let title = if count == 1 {
-                crate::ui_format!("Key {}", "Клавиша {}", first.standard_label)
+                let label = if first.standard_label.is_empty() { &first.label } else { &first.standard_label };
+                crate::ui_format!("Key {}", "Клавиша {}", label)
             } else {
                 crate::ui_format!("Selected keys: {count}", "Выбрано клавиш: {count}")
             };
@@ -323,7 +388,7 @@ impl AppView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(title),
                     )
-                    .child(
+                    .when(board.actuation_read_only.is_none(), |row| row.child(
                         h_flex()
                             .gap_1()
                             .child(
@@ -345,15 +410,14 @@ impl AppView {
                                     .disabled(!changed || self.keyboard.busy)
                                     .on_click(cx.listener(|app, _, _, cx| app.apply_actuation(cx))),
                             ),
-                    ),
+                    )),
             );
-            let fields = board.fields();
-            if let Some(field) = fields.iter().find(|field| field.id == "travel") {
+            if let Some(field) = travel {
                 let (shown, _) = self.keyboard.field_values(board, field);
                 let live = self.keyboard.live_key.is_some();
                 let sample = self.keyboard.live_sample.as_ref().map(|s| s.mm);
                 let preview = SwitchPreview {
-                    threshold: shown.map(|v| v as f32),
+                    threshold: shown.filter(|_| !self.keyboard.draft.contains_key("travelReset")).map(|v| v as f32),
                     full: field.max as f32,
                     live,
                     sample,
@@ -405,9 +469,15 @@ impl AppView {
                     .get("mode")
                     .copied()
                     .or_else(|| self.keyboard.shared("mode"));
-                let mut modes = segmented(cx);
+                let mut modes = segmented(cx).flex_wrap();
                 for mode in &board.modes {
                     let value = mode.value;
+                    if board.actuation_read_only.is_some() {
+                        if shown == Some(f64::from(value)) {
+                            modes = modes.child(div().text_sm().px_2().child(ui_text(mode.label.clone())));
+                        }
+                        continue;
+                    }
                     modes = modes.child(self.chip(
                         format!("kb-mode-{value}"),
                         mode.label.clone(),
@@ -425,10 +495,13 @@ impl AppView {
                         .gap_3()
                         .justify_between()
                         .child(
-                            div()
+                            div().flex().flex_col().min_w_0().flex_1()
                                 .text_sm()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child(crate::i18n::text("Trigger")),
+                                .child(ui_text(board.mode_title.clone().unwrap_or_else(|| "Trigger".into())))
+                                .children(board.mode_hint.as_ref().map(|hint| {
+                                    div().text_xs().text_color(muted).font_weight(FontWeight::NORMAL).child(ui_text(hint.clone()))
+                                })),
                         )
                         .child(modes),
                 );
@@ -565,6 +638,39 @@ impl RenderOnce for SwitchPreview {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn steps_follow_the_driver_and_preserve_mad60_hundredths() {
+        let mut field = Board::default().fields().remove(0);
+        assert_eq!(field.value_at(field.tick(0.1 + 0.2) + 10.), 0.4);
+        assert_eq!(field.value_at(field.tick(0.1) - 10.), 0.1);
+        assert_eq!(field.value_at(field.tick(3.99) + 10.), 4.0);
+        field.step = Some(0.001);
+        assert_eq!(field.value_at(field.tick(1.) + 1.), 1.001);
+        assert_eq!(field.number(1.001).replace(',', "."), "1.001");
+        field.step = Some(0.1);
+        assert_eq!(field.value_at(field.tick(1.23)), 1.2);
+        field.step = Some(1.);
+        field.unit = Some(String::new());
+        field.max = 255.;
+        assert_eq!(field.display(field.value_at(255.)), "255");
+    }
+
+    #[::core::prelude::v1::test]
+    fn wooting_can_offer_modes_without_distance_fields_and_reset_a_single_override() {
+        let board: Board = serde_json::from_value(json!({
+            "layer":0, "layers":1, "width":1, "keys":[], "categories":[], "fields":[],
+            "modes":[{"value":0, "label":"Follow profile"}]
+        })).unwrap();
+        assert!(board.fields().is_empty());
+        let mut panel = KeyboardPanel { board: Some(board), ..Default::default() };
+        panel.set_selection(BTreeSet::from([(1, 1)]));
+        panel.set_depth("travel", 0.2);
+        panel.reset_depth("travel");
+        assert_eq!(panel.draft, BTreeMap::from([("travelReset".into(), 1.)]));
+        panel.set_depth("travel", 1.1);
+        assert_eq!(panel.draft, BTreeMap::from([("travel".into(), 1.1)]));
+    }
 
     #[::core::prelude::v1::test]
     fn actuation_drafts_belong_to_the_selected_keys() {

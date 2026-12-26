@@ -3,8 +3,9 @@
 // colours, and which one is active. What is offered depends on what the driver
 // that answered can write; the rules follow the web app's DPI card.
 
-import { candidatesForDevice } from "./native-hid/brands";
-import { TauriHidDevice, type HidInterfaceInfo } from "./native-hid/tauri-hid-device";
+import { snapDpi } from "@openmouse/protocol/logitech";
+import { candidatesForDevice, createCandidateClient } from "./native-hid/brands";
+import type { HidInterfaceInfo } from "./native-hid/tauri-hid-device";
 import { callClientMethod } from "./generic-write";
 import type { Control, Section } from "./controls";
 
@@ -28,7 +29,7 @@ function clientOf(info: HidInterfaceInfo, driver: string): any {
   for (const candidate of candidatesForDevice(info)) {
     try {
       // Constructing a client only stores the device; nothing is opened.
-      const client = candidate.create(new TauriHidDevice(info, candidate.preferredCollection)) as any;
+      const client = createCandidateClient(info, candidate) as any;
       if (client && (client.constructor.name || candidate.brand) === driver) return client;
     } catch {
       continue;
@@ -48,7 +49,7 @@ export function driverSetters(info: HidInterfaceInfo, driver: string): string[] 
   const names = new Set<string>();
   for (let o = clientOf(info, driver); o && o !== Object.prototype; o = Object.getPrototypeOf(o)) {
     for (const name of Object.getOwnPropertyNames(o)) {
-      if (/^(set|reset|factoryReset|readLayer)/.test(name)) names.add(name);
+      if (/^(set|reset|factoryReset|readLayer|calibrate|clearPairing)/.test(name)) names.add(name);
     }
   }
   return [...names];
@@ -161,10 +162,13 @@ export function stageSections(status: any): Section[] {
 export const isStageControl = (id: string) => /^perf\.(stage|stageColor|stageCount|cpi)(\.|$)/.test(id);
 
 /** Writes one stage control and updates `status` to match. */
-export async function writeStage(info: HidInterfaceInfo, status: any, id: string, value: unknown): Promise<void> {
+export async function writeStage(info: HidInterfaceInfo, status: any, id: string, value: unknown): Promise<unknown> {
   const support: StageSupport = status.stageSupport ?? NO_STAGE_SUPPORT;
   const limits = limitsOf(status, status.dpiLimits ?? { min: 50, max: 30000, step: 50 });
-  const dpi = () => Math.min(limits.max, Math.max(limits.min, Math.round(Number(value) / limits.step) * limits.step));
+  const options: number[] | undefined = status.dpiOptions;
+  const dpi = () => options?.length
+    ? snapDpi(options, Number(value))
+    : Math.min(limits.max, Math.max(limits.min, Math.round(Number(value) / limits.step) * limits.step));
   const [, kind, ...rest] = id.split(".");
   const index = Number(rest[rest.length - 1] ?? 0);
 
@@ -188,7 +192,7 @@ export async function writeStage(info: HidInterfaceInfo, status: any, id: string
     const level = { ...status.eggCpiStages[index], [rest[0]!]: dpi() };
     await callClientMethod(info, "setCpiStage", index, level.x, level.y);
     status.eggCpiStages[index] = level;
-    return;
+    return level[rest[0]!];
   }
   const axis = rest[0] as "x" | "y";
   const next = dpi();
@@ -205,4 +209,5 @@ export async function writeStage(info: HidInterfaceInfo, status: any, id: string
   }
   if (axis === "y") status.dpiStagesY[index] = next;
   else status.dpiStages[index] = next;
+  return next;
 }

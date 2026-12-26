@@ -34,6 +34,8 @@ impl Entry {
             installed: true,
             running: false,
             custom: true,
+            discovered: false,
+            install_dir: None,
         }
     }
 }
@@ -133,6 +135,9 @@ pub(crate) fn path_key(path: &str) -> String {
 
 pub(crate) fn matches_discovered_executable(game: &Game, path: &Path) -> bool {
     let Some(actual) = path.to_str() else { return false };
+    if game.discovered {
+        return crate::game_watcher::matches_launcher_path(game, actual);
+    }
     let name = actual.rsplit(['/', '\\']).next().unwrap_or(actual);
     game.executables.iter().any(|expected| {
         if game.custom && is_pinned_executable(expected) {

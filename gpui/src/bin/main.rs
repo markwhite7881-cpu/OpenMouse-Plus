@@ -140,7 +140,7 @@ fn main() {
             cx.spawn(async move |cx| {
                 use futures::StreamExt as _;
                 while wakes.next().await.is_some() {
-                    let _ = cx.update_window(handle, |_, window, _| openmouse_gpui::tray::show(window));
+                    openmouse_gpui::tray::show(cx, handle);
                 }
             })
             .detach();
@@ -179,6 +179,8 @@ fn main() {
             }
         }
     });
+    openmouse_gpui::pointer_speed::restore_desktop();
+    openmouse_gpui::macro_runner::shutdown();
 }
 
 #[cfg(target_os = "linux")]

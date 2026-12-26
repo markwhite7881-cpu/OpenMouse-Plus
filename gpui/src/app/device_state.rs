@@ -37,6 +37,11 @@ pub(super) struct Devices {
     /// The Logitech button page's record box, and the press it heard (by button id).
     pub(super) button_listen: Option<gpui_kit::FocusHandle>,
     pub(super) button_heard: Option<(String, String)>,
+    pub(super) button_mods: gpui_kit::Modifiers,
+    /// The Logitech button page shows the G-Shift layer instead of the standard one.
+    pub(super) button_gshift: bool,
+    /// The lighting zone being edited: a zone's name, `ALL_ZONES`, or none for the first zone.
+    pub(super) light_zone: Option<String>,
     /// The DPI stage being edited; the active one until another is picked.
     pub(super) stage_picked: Option<usize>,
     /// A Logitech profile's DPI stages as edited, until saved.
@@ -52,6 +57,7 @@ pub(super) struct Devices {
     pub(super) write_rounds: std::collections::HashMap<String, u64>,
     pub(super) polling_written: std::collections::HashSet<String>,
     pub(super) sync_after_read: std::collections::HashSet<String>,
+    pub(super) sync_on_free: std::collections::HashMap<String, u64>,
     pub(super) write_error: Option<String>,
 }
 
@@ -101,6 +107,23 @@ pub(super) enum DeviceTab {
 }
 
 impl DeviceTab {
+    /// Stable, untranslated key for element ids. Never derive an id from
+    /// [`Self::label`]: translations can collide (Buttons and Keys are both
+    /// 按键 in Simplified Chinese), which would break tab clicks.
+    pub(super) fn id_key(self) -> &'static str {
+        match self {
+            DeviceTab::Overview => "overview",
+            DeviceTab::Performance => "performance",
+            DeviceTab::Buttons => "buttons",
+            DeviceTab::Lighting => "lighting",
+            DeviceTab::Receiver => "receiver",
+            DeviceTab::Advanced => "advanced",
+            DeviceTab::Profiles => "profiles",
+            DeviceTab::Actuation => "actuation",
+            DeviceTab::Keys => "keys",
+        }
+    }
+
     pub(super) fn label(self) -> &'static str {
         match self {
             DeviceTab::Overview => "Overview",
@@ -128,6 +151,7 @@ pub(super) struct Tile {
     /// The brand to show (the product's own - see `ConnectedDevice::display_brand`).
     pub(super) display_brand: String,
     pub(super) art: Option<LoadedArt>,
+    pub(super) stock_art: Option<std::path::PathBuf>,
     pub(super) status: TileStatus,
 }
 
@@ -187,6 +211,8 @@ pub(super) struct DeviceReadout {
     pub(super) surface: Option<String>,
     pub(super) battery: Option<f64>,
     pub(super) charging: bool,
+    pub(super) full: bool,
+    pub(super) unit_id: Option<String>,
     pub(super) dpi: Option<f64>,
     pub(super) polling_hz: Option<f64>,
     pub(super) connection: Option<String>,
@@ -230,6 +256,7 @@ impl DeviceReadout {
                 .unwrap_or_default()
         };
         let ui_flag = |k: &str| s.get("ui").and_then(|u| u.get(k)).and_then(|v| v.as_bool()).unwrap_or(false);
+        let battery_state = s.get("batteryState").and_then(|v| v.as_str()).unwrap_or_default();
         Self {
             can_set_dpi: s.get("methods").and_then(|v| v.as_array())
                 .is_some_and(|methods| methods.iter().any(|m| m.as_str() == Some("setDpi"))),
@@ -273,11 +300,11 @@ impl DeviceReadout {
             lod: s.get("liftOffDistance").and_then(|v| v.as_str()).map(str::to_string),
             lod_options: strings("supportedLiftOffDistances"),
             surface: s.get("gamingSurfaceMode").and_then(|v| v.as_str()).map(str::to_string),
-            battery: num("batteryPercent"),
-            charging: s
-                .get("batteryState")
-                .and_then(|v| v.as_str())
-                .is_some_and(|b| b.starts_with("Charging")),
+            battery: num("batteryPercent").filter(|level| (0.0..=100.0).contains(level)),
+            charging: battery_state.starts_with("Charging") || battery_state == "Almost full",
+            full: battery_state == "Full",
+            unit_id: s.get("unitId").and_then(|v| v.as_str()).map(str::trim)
+                .filter(|id| !id.is_empty() && !id.bytes().all(|b| b == b'0')).map(str::to_string),
             dpi: num("dpi"),
             polling_hz: num("pollingRateHz"),
             connection: s.get("connectionType").and_then(|v| v.as_str()).map(str::to_string),
@@ -304,5 +331,42 @@ impl DeviceReadout {
                 .filter(|s| !s.is_empty())
                 .map(str::to_string),
         }
+    }
+}
+
+#[cfg(test)]
+mod battery_state_tests {
+    use super::DeviceReadout;
+
+    fn readout(state: &str) -> DeviceReadout {
+        DeviceReadout::from_status(&serde_json::json!({ "batteryState": state }), None, Default::default())
+    }
+
+    #[test]
+    fn readout_maps_keyboard_battery_fields() {
+        let r = DeviceReadout::from_status(
+            &serde_json::json!({
+                "batteryPercent": 2,
+                "batteryState": "Discharging",
+                "firmware": ["Firmware: 1.2.3"],
+            }),
+            None,
+            Default::default(),
+        );
+        assert_eq!(r.battery, Some(2.0));
+        assert!(!r.charging && !r.full);
+        assert_eq!(r.firmware, vec!["Firmware: 1.2.3".to_string()]);
+    }
+
+    #[test]
+    fn readout_maps_full_and_almost_full() {
+        let almost = readout("Almost full");
+        assert!(almost.charging && !almost.full);
+        let full = readout("Full");
+        assert!(full.full && !full.charging);
+        let slow = readout("Charging slowly");
+        assert!(slow.charging && !slow.full);
+        let draining = readout("Discharging");
+        assert!(!draining.charging && !draining.full);
     }
 }

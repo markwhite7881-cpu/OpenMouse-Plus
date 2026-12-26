@@ -166,6 +166,12 @@ pub(super) fn ascii_background_rows(cols: usize, rows: usize) -> std::sync::Arc<
     std::sync::Arc::new(out)
 }
 
+/// Shaped text is reused during the sweep. Its key includes theme and font changes.
+pub(super) struct BackdropCache {
+    key: (usize, usize, SharedString, Pixels, Hsla, f32),
+    lines: std::sync::Arc<Vec<(usize, f32, ShapedLine)>>,
+}
+
 impl AppView {
     /// Subtle ASCII field behind the whole shell. Rows and bands are cached by
     /// grid size; the accent color is applied at paint time, so switching themes
@@ -190,52 +196,47 @@ impl AppView {
         // On true black the same ink reads far fainter than on the lifted
         // greys of the other themes, so it gets extra gain there.
         let gain = if cx.theme().background.l < 0.03 { ASCII_OLED_GAIN } else { 1.0 };
-        let rows = std::sync::Arc::clone(&self.ascii_rows);
-        div()
-            .absolute()
-            .top(px(0.))
-            .left(px(0.))
-            .w_full()
-            .h_full()
-            .overflow_hidden()
-            .flex()
-            .flex_col()
-            .with_animation(
-                // The id carries the theme generation: a new one restarts the
-                // entrance instead of leaving the field parked mid-frame.
-                format!("ascii-field-{}", self.theme_seq),
-                Animation::new(Duration::from_millis(ASCII_SWEEP_MS)),
-                move |field, delta| {
-                    field.children(rows.iter().map(|row| {
-                        if row.bands.is_empty() {
-                            return div().h(px(line_height)).flex_none();
-                        }
-                        // The wave reaches each row in turn; a row holds its
-                        // start offset until then.
-                        let local = ((delta - row.position * ASCII_SWEEP_STAGGER)
-                            / (1.0 - ASCII_SWEEP_STAGGER))
-                            .clamp(0.0, 1.0);
-                        let eased = 1.0 - (1.0 - local).powi(3);
-                        div()
-                            .h(px(line_height))
-                            .flex_none()
-                            .left(px((1.0 - eased) * ASCII_SWEEP_OFFSET))
-                            .font_family(font_family.clone())
-                            .text_size(font_size)
-                            .line_height(px(line_height))
-                            .whitespace_nowrap()
-                            .child(div().flex().flex_none().children(row.bands.iter().map(|band| {
-                                div()
-                                    .flex_none()
-                                    .text_color(Hsla {
-                                        a: (band.base_alpha * gain).min(1.0),
-                                        ..color
-                                    })
-                                    .child(band.text.clone())
-                            })))
-                    }))
-                },
-            )
-            .into_any_element()
+        let key = (cols, grid_rows, font_family.clone(), font_size, color, gain);
+        if self.ascii_cache.as_ref().is_none_or(|cache| cache.key != key) {
+            let font = gpui::font(font_family);
+            let lines = self.ascii_rows.iter().enumerate().filter(|(_,row)| !row.bands.is_empty())
+                .map(|(index, row)| {
+                    let mut text = String::new();
+                    let mut runs = Vec::with_capacity(row.bands.len());
+                    for band in &row.bands {
+                        text.push_str(&band.text);
+                        runs.push(TextRun {
+                            len: band.text.len(), font: font.clone(),
+                            color: Hsla {a: (band.base_alpha * gain).min(1.), ..color},
+                            background_color: None, underline: None, strikethrough: None,
+                        });
+                    }
+                    let line = window.text_system().shape_line(text.into(), font_size, &runs, None);
+                    (index, row.position, line)
+                }).collect();
+            self.ascii_cache = Some(BackdropCache {key, lines: std::sync::Arc::new(lines)});
+        }
+        let lines = self.ascii_cache.as_ref().unwrap().lines.clone();
+        let paint = move |delta: f32| {
+            let lines = lines.clone();
+            canvas(|_, _, _| {}, move |bounds, _, window, cx| {
+                for (index, position, line) in lines.iter() {
+                    let local = ((delta - position * ASCII_SWEEP_STAGGER)
+                        / (1. - ASCII_SWEEP_STAGGER)).clamp(0.,1.);
+                    let dx = (1. - local).powi(3) * ASCII_SWEEP_OFFSET;
+                    let origin = bounds.origin + point(px(dx), px(*index as f32 * line_height));
+                    let _ = line.paint(origin, px(line_height), TextAlign::Left, None, window, cx);
+                }
+            }).size_full()
+        };
+        let field = div().absolute().inset_0().overflow_hidden();
+        if cx.reduce_motion() {
+            return field.child(paint(1.)).into_any_element();
+        }
+        field.with_animation(
+            format!("ascii-field-{}", self.theme_seq),
+            Animation::new(Duration::from_millis(ASCII_SWEEP_MS)),
+            move |field, delta| field.child(paint(delta)),
+        ).into_any_element()
     }
 }

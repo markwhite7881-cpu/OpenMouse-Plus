@@ -14,15 +14,16 @@
 //! short-lived thread, so a connected-but-quiet app does no polling beyond the
 //! reader threads `openmouse-hid` already keeps per open interface.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::channel::{mpsc, oneshot};
 use futures::{FutureExt, StreamExt};
 use openmouse_hid as core;
 use rquickjs::function::Async;
 use rquickjs::promise::Promise;
-use rquickjs::{AsyncContext, AsyncRuntime, Ctx, Exception, Function, Object};
+use rquickjs::{AsyncContext, AsyncRuntime, Ctx, Exception, Function, Object, TypedArray};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -45,6 +46,8 @@ pub struct Interface {
 pub struct Candidate {
     pub info: Interface,
     pub brands: Vec<String>,
+    #[serde(default, rename = "displayBrand")]
+    pub display_brand: Option<String>,
     /// `keyboard`, or empty for a mouse.
     #[serde(default)]
     pub kind: String,
@@ -289,6 +292,24 @@ pub struct DpiBounds {
     pub options: Vec<f64>,
 }
 
+impl DpiBounds {
+    pub fn snap(&self, requested: f64, current: Option<f64>) -> Option<f64> {
+        let nearest = self.options.iter().copied().min_by(|a, b| (a - requested).abs().total_cmp(&(b - requested).abs()))?;
+        let Some(from) = current.filter(|from| requested != *from && (nearest - from) * (requested - from) <= 0.0) else { return Some(nearest) };
+        Some(self.nudge(from, requested - from))
+    }
+
+    pub fn nudge(&self, from: f64, by: f64) -> f64 {
+        let to = from + by;
+        let next = if by > 0.0 {
+            self.options.iter().rev().copied().find(|o| *o > from && *o <= to).or_else(|| self.options.iter().copied().find(|o| *o > from))
+        } else {
+            self.options.iter().copied().find(|o| *o < from && *o >= to).or_else(|| self.options.iter().rev().copied().find(|o| *o < from))
+        };
+        next.unwrap_or(if self.options.is_empty() { to } else { from })
+    }
+}
+
 /// What the device page may offer, resolved by the shared JS (per-product DPI
 /// limits, the preset list, valid surface modes).
 #[derive(Debug, Clone, Deserialize)]
@@ -329,6 +350,16 @@ pub struct DepthSample {
     pub depths: [f32; 2],
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct TakeoverEvent {
+    pub control: u16,
+    pub down: bool,
+    #[serde(rename = "ageMs")]
+    pub age_ms: u64,
+    #[serde(default)]
+    pub stored: Option<[u8; 4]>,
+}
+
 /// A Logitech onboard profile, as decoded by the shared protocol library.
 #[derive(Debug, Clone, Deserialize)]
 pub struct OnboardProfile {
@@ -349,6 +380,9 @@ pub struct OnboardProfile {
     pub report_rate_wired: Option<u32>,
     #[serde(rename = "buttonAssignments", default)]
     pub button_assignments: Vec<Value>,
+    /// The layer used while the G-Shift button is held, same shape as above.
+    #[serde(rename = "gShiftAssignments", default)]
+    pub g_shift_assignments: Vec<Value>,
     #[serde(rename = "crcValid", default = "yes")]
     pub crc_valid: bool,
 }
@@ -392,6 +426,9 @@ pub struct ControlSpec {
     /// Shown instead of the number when it sits at the minimum (a slider whose lowest stop is "Off").
     #[serde(rename = "zeroLabel", default)]
     pub zero_label: Option<String>,
+    /// A text control that may be saved empty.
+    #[serde(default)]
+    pub optional: bool,
     #[serde(default)]
     pub current: Value,
 }
@@ -405,6 +442,9 @@ pub struct Section {
 /// The device's lighting, in the protocol library's `MouseLighting` shape.
 #[derive(Debug, Clone, Deserialize)]
 pub struct LightingSpec {
+    /// The zone's name, on devices that report several (`Tabs::lighting_zones`).
+    #[serde(default)]
+    pub zone: Option<String>,
     pub modes: Vec<String>,
     #[serde(default)]
     pub mode: Option<String>,
@@ -438,6 +478,9 @@ pub struct Tabs {
     pub advanced: Vec<Section>,
     #[serde(default)]
     pub lighting: Option<LightingSpec>,
+    /// Every lighting zone, `lighting` being the first; empty when the device reports one.
+    #[serde(rename = "lightingZones", default)]
+    pub lighting_zones: Vec<LightingSpec>,
     /// A configurable receiver's own settings.
     #[serde(default)]
     pub receiver: Vec<Section>,
@@ -479,6 +522,12 @@ pub struct MacroPanel {
     pub readable: bool,
     pub warning: Option<String>,
     pub note: String,
+    #[serde(default)]
+    pub takeover: bool,
+    #[serde(default)]
+    pub game_buttons: Vec<MacroChoice>,
+    #[serde(default)]
+    pub inline: bool,
 }
 
 /// An inclusive range of a magnetic setting's levels.
@@ -556,7 +605,7 @@ enum Msg {
     Call {
         function: &'static str,
         arg: Option<String>,
-        reply: oneshot::Sender<Result<String, String>>,
+        finish: Box<dyn FnOnce(Result<String, String>) + Send>,
     },
     InputReport(core::HidInputReportPayload),
 }
@@ -622,6 +671,25 @@ impl HidService {
         })
     }
 
+    pub fn takeover_sync(&self, key: &str, plan: Value) -> oneshot::Receiver<Result<Value, String>> {
+        let args = serde_json::json!({ "key": key, "plan": plan });
+        self.call("takeoverSync", Some(args.to_string()), |json| serde_json::from_str(&json).map_err(|e| e.to_string()))
+    }
+
+    pub fn takeover_drain(&self, key: &str) -> oneshot::Receiver<Result<Vec<TakeoverEvent>, String>> {
+        self.call("takeoverDrain", Some(key.to_string()), |json| serde_json::from_str(&json).map_err(|e| e.to_string()))
+    }
+
+    pub fn takeover_stop(&self, key: &str, restore: Option<&str>) -> oneshot::Receiver<Result<(), String>> {
+        let args = serde_json::json!({ "key": key, "restore": restore });
+        self.call("takeoverStop", Some(args.to_string()), |_| Ok(()))
+    }
+
+    pub fn takeover_restore(&self, key: &str, mode: &str) -> oneshot::Receiver<Result<(), String>> {
+        let args = serde_json::json!({ "key": key, "mode": mode });
+        self.call("takeoverRestore", Some(args.to_string()), |_| Ok(()))
+    }
+
     pub fn stop_button_depth(&self) {
         drop(self.call("stopButtonDepth", None, |_| Ok(())));
     }
@@ -639,19 +707,19 @@ impl HidService {
     /// keys, actuation or lighting.
     pub fn keyboard(&self, key: &str, op: &str, args: Value) -> oneshot::Receiver<Result<Value, String>> {
         let args = serde_json::json!({ "key": key, "action": op, "args": args });
-        self.call("keyboard", Some(args.to_string()), |json| serde_json::from_str(&json).map_err(|e| e.to_string()))
+        self.call_with_action("keyboard", Some(op.to_string()), Some(args.to_string()), |json| serde_json::from_str(&json).map_err(|e| e.to_string()))
     }
 
     /// Reads or saves one of a mouse's macros (see `js/macros.ts`).
     pub fn macros(&self, key: &str, op: &str, args: Value) -> oneshot::Receiver<Result<Value, String>> {
         let args = serde_json::json!({ "key": key, "action": op, "args": args });
-        self.call("macros", Some(args.to_string()), |json| serde_json::from_str(&json).map_err(|e| e.to_string()))
+        self.call_with_action("macros", Some(op.to_string()), Some(args.to_string()), |json| serde_json::from_str(&json).map_err(|e| e.to_string()))
     }
 
     /// `useProfile` (value: the profile's sector) or `mode` (value: "Onboard" / "Host").
     pub fn onboard_action(&self, key: &str, action: &str, value: Value) -> oneshot::Receiver<Result<Value, String>> {
         let args = serde_json::json!({ "key": key, "action": action, "value": value });
-        self.call("onboardAction", Some(args.to_string()), |json| {
+        self.call_with_action("onboardAction", Some(action.to_string()), Some(args.to_string()), |json| {
             serde_json::from_str(&json).map_err(|e| e.to_string())
         })
     }
@@ -676,7 +744,17 @@ impl HidService {
         value: Value,
     ) -> oneshot::Receiver<Result<Value, String>> {
         let args = serde_json::json!({ "key": key, "brand": brand, "action": action, "value": value });
-        self.call("write", Some(args.to_string()), |json| {
+        self.call_with_action("write", Some(action.to_string()), Some(args.to_string()), |json| {
+            serde_json::from_str(&json).map_err(|e| e.to_string())
+        })
+    }
+
+    /// Battery-only re-read for the periodic tray/history poll: the same
+    /// status shape as [`Self::connect`], without an X11's full configuration
+    /// scan (see `connectBattery` in `js/entry.ts`). Not logged as a connect:
+    /// it runs every few minutes for the app's whole life.
+    pub fn connect_battery(&self, key: &str) -> oneshot::Receiver<Result<ConnectedDevice, String>> {
+        self.call("connectBattery", Some(key.to_string()), |json| {
             serde_json::from_str(&json).map_err(|e| e.to_string())
         })
     }
@@ -697,19 +775,21 @@ impl HidService {
         arg: Option<String>,
         parse: impl FnOnce(String) -> Result<T, String> + Send + 'static,
     ) -> oneshot::Receiver<Result<T, String>> {
-        let (reply, raw) = oneshot::channel();
+        self.call_with_action(function, None, arg, parse)
+    }
+
+    fn call_with_action<T: Send + 'static>(
+        &self,
+        function: &'static str,
+        action: Option<String>,
+        arg: Option<String>,
+        parse: impl FnOnce(String) -> Result<T, String> + Send + 'static,
+    ) -> oneshot::Receiver<Result<T, String>> {
         let (out_tx, out_rx) = oneshot::channel();
-        // What a write was changing, without the value or the device key.
-        let action = arg
-            .as_deref()
-            .and_then(|a| serde_json::from_str::<Value>(a).ok())
-            .and_then(|a| a.get("action")?.as_str().map(str::to_string));
-        let _ = self.tx.unbounded_send(Msg::Call { function, arg, reply });
-        std::thread::spawn(move || {
-            let result = match futures::executor::block_on(raw) {
-                Ok(Ok(json)) => parse(json),
-                Ok(Err(error)) => Err(error),
-                Err(_) => Err("device runtime stopped".to_string()),
+        let finish = Box::new(move |raw: Result<String, String>| {
+            let result = match raw {
+                Ok(json) => parse(json),
+                Err(error) => Err(error),
             };
             let name = match &action {
                 Some(action) => format!("{function} {action}"),
@@ -724,6 +804,7 @@ impl HidService {
             }
             let _ = out_tx.send(result);
         });
+        let _ = self.tx.unbounded_send(Msg::Call { function, arg, finish });
         out_rx
     }
 }
@@ -749,17 +830,25 @@ async fn run(
     mut rx: mpsc::UnboundedReceiver<Msg>,
     sink_tx: mpsc::UnboundedSender<Msg>,
 ) -> Result<(), String> {
+    const GC_MIN_INTERVAL: Duration = Duration::from_secs(5);
+
     let rt = AsyncRuntime::new().map_err(|e| e.to_string())?;
     let ctx = AsyncContext::full(&rt).await.map_err(|e| e.to_string())?;
 
     let api = Arc::new(core::HidApiHandle::default());
     let registry = Arc::new(core::HidRegistry::default());
+    let input_listeners = Arc::new(AtomicUsize::new(0));
+    let sink_listeners = input_listeners.clone();
     let sink: core::ReportSink = Arc::new(move |payload| {
+        crate::logitech_wake::note(&payload.key, payload.report_id, &payload.data);
+        if sink_listeners.load(Ordering::Relaxed) == 0 {
+            return;
+        }
         let _ = sink_tx.unbounded_send(Msg::InputReport(payload));
     });
 
     ctx.with(|ctx| {
-        install_host(&ctx, api, registry, sink)?;
+        install_host(&ctx, api, registry, sink, input_listeners)?;
         // OPENMOUSE_MOCK=slx,x3 adds fake devices (no hardware) for looking at their UI.
         if let Ok(wanted) = std::env::var("OPENMOUSE_MOCK") {
             let wanted: String = wanted.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, ',' | '!')).collect();
@@ -771,19 +860,29 @@ async fn run(
         .map_err(|e| e.to_string())?;
     // Reclaim temporary parse/init objects from evaluating the driver bundle.
     rt.run_gc().await;
+    let mut last_gc = Instant::now();
+    let mut gc_dirty = false;
 
     loop {
         // Drive timers and promise continuations until there is nothing left,
-        // but wake for a message as soon as one arrives. Once idle, run GC to
-        // keep the QuickJS heap lean and block on the channel alone.
+        // but wake for a message as soon as one arrives. Once idle, run GC at
+        // most once per GC_MIN_INTERVAL after real API calls (never per raw
+        // input report), then block on the channel alone.
         let msg = futures::select_biased! {
             msg = rx.next().fuse() => msg,
             () = rt.idle().fuse() => {
-                rt.run_gc().await;
+                if gc_dirty && last_gc.elapsed() >= GC_MIN_INTERVAL {
+                    rt.run_gc().await;
+                    last_gc = Instant::now();
+                    gc_dirty = false;
+                }
                 rx.next().await
             }
         };
         let Some(msg) = msg else { return Ok(()) };
+        if matches!(msg, Msg::Call { .. }) {
+            gc_dirty = true;
+        }
         ctx.with(|ctx| handle(&ctx, msg)).await;
     }
 }
@@ -791,16 +890,16 @@ async fn run(
 fn handle(ctx: &Ctx<'_>, msg: Msg) {
     match msg {
         Msg::InputReport(payload) => {
-            let Ok(json) = serde_json::to_string(&payload) else { return };
             let result: rquickjs::Result<()> = (|| {
-                let dispatch: Function = ctx.globals().get("__dispatch")?;
-                dispatch.call::<_, ()>(("hid-input-report", json))
+                let dispatch: Function = ctx.globals().get("__dispatchInputReport")?;
+                let bytes = TypedArray::new(ctx.clone(), payload.data)?;
+                dispatch.call::<_, ()>((payload.key, payload.report_id, bytes))
             })();
             if let Err(error) = result {
                 crate::logging::log(&format!("[js error] input report dispatch failed: {error}"));
             }
         }
-        Msg::Call { function, arg, reply } => {
+        Msg::Call { function, arg, finish } => {
             let started: rquickjs::Result<Promise> = (|| {
                 let api: Object = ctx.globals().get("__api")?;
                 let function: Function = api.get(function)?;
@@ -816,11 +915,11 @@ fn handle(ctx: &Ctx<'_>, msg: Msg) {
                         let result = promise.into_future::<String>().await;
                         // A rejection leaves the JS error on the context; the
                         // Rust-side error alone is just "Exception generated".
-                        let _ = reply.send(result.map_err(|error| describe(&ctx, error)));
+                        finish(result.map_err(|error| describe(&ctx, error)));
                     })
                 }
                 Err(error) => {
-                    let _ = reply.send(Err(error.to_string()));
+                    finish(Err(error.to_string()));
                 }
             }
         }
@@ -850,6 +949,7 @@ fn install_host<'js>(
     api: Arc<core::HidApiHandle>,
     registry: Arc<core::HidRegistry>,
     sink: core::ReportSink,
+    input_listeners: Arc<AtomicUsize>,
 ) -> rquickjs::Result<()> {
     // Everything that touches `HidApi` (enumerate, open) must stay on ONE
     // long-lived thread: on macOS the IOHID manager is bound to the run loop
@@ -919,6 +1019,109 @@ fn install_host<'js>(
             Async(|ms: f64| async move {
                 futures_timer::Delay::new(Duration::from_millis(ms.max(0.0) as u64)).await;
                 rquickjs::Result::Ok(())
+            }),
+        )?,
+    )?;
+    let host_listeners = input_listeners.clone();
+    host.set(
+        "setInputListenerCount",
+        Function::new(ctx.clone(), move |count: usize| {
+            host_listeners.store(count, Ordering::Relaxed);
+        })?,
+    )?;
+    let bin_reg = registry.clone();
+    let bin_io = io_jobs.clone();
+    host.set(
+        "hidSendReport",
+        Function::new(
+            ctx.clone(),
+            Async(move |ctx: Ctx<'js>, key: String, vendor_id: u16, product_id: u16, report_id: u8, data: TypedArray<'js, u8>| {
+                // SAFETY: immediately copied into an owned Vec before any JS runs.
+                let bytes = unsafe { data.as_bytes() }.map(|s| s.to_vec()).unwrap_or_default();
+                let registry = bin_reg.clone();
+                let io_jobs = bin_io.clone();
+                async move {
+                    let (done, wait) = oneshot::channel();
+                    let _ = io_jobs.send(Box::new(move || {
+                        let _ = done.send(core::hid_send_report(&registry, &key, vendor_id, product_id, report_id, bytes));
+                    }));
+                    match wait.await {
+                        Ok(Ok(())) => Ok(()),
+                        Ok(Err(message)) => Err(Exception::throw_message(&ctx, &message)),
+                        Err(_) => Err(Exception::throw_message(&ctx, "device call dropped")),
+                    }
+                }
+            }),
+        )?,
+    )?;
+    let bin_reg = registry.clone();
+    let bin_io = io_jobs.clone();
+    host.set(
+        "hidSendFeatureReport",
+        Function::new(
+            ctx.clone(),
+            Async(move |ctx: Ctx<'js>, key: String, vendor_id: u16, product_id: u16, report_id: u8, data: TypedArray<'js, u8>| {
+                // SAFETY: immediately copied into an owned Vec before any JS runs.
+                let bytes = unsafe { data.as_bytes() }.map(|s| s.to_vec()).unwrap_or_default();
+                let registry = bin_reg.clone();
+                let io_jobs = bin_io.clone();
+                async move {
+                    let (done, wait) = oneshot::channel();
+                    let _ = io_jobs.send(Box::new(move || {
+                        let _ = done.send(core::hid_send_feature_report(&registry, &key, vendor_id, product_id, report_id, bytes));
+                    }));
+                    match wait.await {
+                        Ok(Ok(())) => Ok(()),
+                        Ok(Err(message)) => Err(Exception::throw_message(&ctx, &message)),
+                        Err(_) => Err(Exception::throw_message(&ctx, "device call dropped")),
+                    }
+                }
+            }),
+        )?,
+    )?;
+    let bin_reg = registry.clone();
+    let bin_io = io_jobs.clone();
+    host.set(
+        "hidGetFeatureReport",
+        Function::new(
+            ctx.clone(),
+            Async(move |ctx: Ctx<'js>, key: String, vendor_id: u16, product_id: u16, report_id: u8, length: usize| {
+                let registry = bin_reg.clone();
+                let io_jobs = bin_io.clone();
+                async move {
+                    let (done, wait) = oneshot::channel();
+                    let _ = io_jobs.send(Box::new(move || {
+                        let _ = done.send(core::hid_get_feature_report(&registry, &key, vendor_id, product_id, report_id, length));
+                    }));
+                    match wait.await {
+                        Ok(Ok(bytes)) => TypedArray::new(ctx.clone(), bytes),
+                        Ok(Err(message)) => Err(Exception::throw_message(&ctx, &message)),
+                        Err(_) => Err(Exception::throw_message(&ctx, "device call dropped")),
+                    }
+                }
+            }),
+        )?,
+    )?;
+    let bin_reg = registry.clone();
+    let bin_io = io_jobs.clone();
+    host.set(
+        "hidGetInputReport",
+        Function::new(
+            ctx.clone(),
+            Async(move |ctx: Ctx<'js>, key: String, vendor_id: u16, product_id: u16, report_id: u8, length: usize| {
+                let registry = bin_reg.clone();
+                let io_jobs = bin_io.clone();
+                async move {
+                    let (done, wait) = oneshot::channel();
+                    let _ = io_jobs.send(Box::new(move || {
+                        let _ = done.send(core::hid_get_input_report(&registry, &key, vendor_id, product_id, report_id, length));
+                    }));
+                    match wait.await {
+                        Ok(Ok(bytes)) => TypedArray::new(ctx.clone(), bytes),
+                        Ok(Err(message)) => Err(Exception::throw_message(&ctx, &message)),
+                        Err(_) => Err(Exception::throw_message(&ctx, "device call dropped")),
+                    }
+                }
             }),
         )?,
     )?;
@@ -1099,6 +1302,13 @@ fn dispatch(
             .ok_or_else(|| format!("{command}: missing `data`"))
     };
     let ids = || -> Result<(u16, u16), String> { Ok((num("vendorId")? as u16, num("productId")? as u16)) };
+    let group_key = || -> Result<String, String> {
+        if let Some(key) = args.get("key").and_then(Value::as_str) {
+            return Ok(key.to_string());
+        }
+        let (v, p) = ids()?;
+        Ok(format!("{v:04x}:{p:04x}"))
+    };
     let json = |v: &dyn erased::Ser| v.to_json();
 
     match command {
@@ -1109,7 +1319,7 @@ fn dispatch(
                 .map(|a| a.iter().filter_map(Value::as_u64).map(|v| v as u16).collect())
                 .unwrap_or_default();
             let listed = core::hid_list_interfaces(api, vendor_ids.clone())?;
-            let present: Vec<(u16, u16)> = listed.iter().map(|i| (i.vendor_id, i.product_id)).collect();
+            let present: Vec<String> = listed.iter().map(|i| i.key.clone()).collect();
             core::hid_prune_disconnected(registry, &vendor_ids, &present);
             json(&listed)
         }
@@ -1119,10 +1329,12 @@ fn dispatch(
         }
         "hid_open" => {
             let (v, p) = ids()?;
+            let key = group_key()?;
             core::hid_open(
                 sink.clone(),
                 api,
                 registry,
+                Some(key.as_str()),
                 v,
                 p,
                 opt("preferredUsagePage"),
@@ -1132,42 +1344,137 @@ fn dispatch(
         }
         "hid_close" => {
             let (v, p) = ids()?;
-            core::hid_close(registry, v, p)?;
+            core::hid_close(registry, &group_key()?, v, p)?;
             Ok(String::new())
         }
         "hid_send_report" => {
             let (v, p) = ids()?;
-            core::hid_send_report(registry, v, p, num("reportId")? as u8, bytes()?)?;
+            core::hid_send_report(registry, &group_key()?, v, p, num("reportId")? as u8, bytes()?)?;
             Ok(String::new())
         }
         "hid_send_feature_report" => {
             let (v, p) = ids()?;
-            core::hid_send_feature_report(registry, v, p, num("reportId")? as u8, bytes()?)?;
+            core::hid_send_feature_report(registry, &group_key()?, v, p, num("reportId")? as u8, bytes()?)?;
             Ok(String::new())
         }
         "hid_get_feature_report" => {
             let (v, p) = ids()?;
             json(&core::hid_get_feature_report(
-                registry, v, p, num("reportId")? as u8, num("length")? as usize,
+                registry, &group_key()?, v, p, num("reportId")? as u8, num("length")? as usize,
             )?)
         }
         "hid_get_input_report" => {
             let (v, p) = ids()?;
             json(&core::hid_get_input_report(
-                registry, v, p, num("reportId")? as u8, num("length")? as usize,
+                registry, &group_key()?, v, p, num("reportId")? as u8, num("length")? as usize,
             )?)
         }
         "via_definition" => {
             let (v, p) = ids()?;
-            json(&via_definition(v, p)?)
+            json(&via_definition(dirs::config_dir(), v, p, download_via_definition)?)
+        }
+        "via_definition_save" => {
+            let (v, p) = ids()?;
+            save_via_definition(dirs::config_dir(), v, p, args.get("text").and_then(Value::as_str))?;
+            Ok(String::new())
         }
         other => Err(format!("unknown command `{other}`")),
     }
 }
 
-fn via_definition(vendor_id: u16, product_id: u16) -> Result<Option<String>, String> {
+const VIA_DEFINITION_LIMIT: u64 = 2_000_000;
+
+fn via_definition_path(root: &std::path::Path, vendor_id: u16, product_id: u16) -> std::path::PathBuf {
     let id = vendor_id as u32 * 65536 + product_id as u32;
-    let cache = dirs::cache_dir().map(|d| d.join("openmouse").join("via-definitions").join(format!("{id}.json")));
+    root.join("openmouse").join("via-definitions").join(format!("{id}.json"))
+}
+
+pub fn has_saved_via_definition(key: &str) -> bool {
+    let ids = key
+        .split_once(':')
+        .and_then(|(v, p)| {
+            let pid = p.split(['#', '/']).next().unwrap_or(p);
+            Some((u16::from_str_radix(v, 16).ok()?, u16::from_str_radix(pid, 16).ok()?))
+        });
+    match (ids, dirs::config_dir()) {
+        (Some((v, p)), Some(root)) => via_definition_path(&root, v, p).is_file(),
+        _ => false,
+    }
+}
+
+pub fn read_via_definition_file(path: &std::path::Path) -> Result<String, String> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| std::io::Read::read_to_end(&mut std::io::Read::take(file, VIA_DEFINITION_LIMIT + 1), &mut bytes))
+        .map_err(|_| crate::i18n::t("Couldn't read that file.").to_string())?;
+    if bytes.len() as u64 > VIA_DEFINITION_LIMIT {
+        return Err(crate::i18n::t("That file is too large to be a VIA layout definition.").to_string());
+    }
+    let text = String::from_utf8(bytes).map_err(|_| crate::i18n::t("That file is not a VIA layout definition.").to_string())?;
+    Ok(text.trim_start_matches('\u{feff}').to_string())
+}
+
+fn save_via_definition(
+    config: Option<std::path::PathBuf>,
+    vendor_id: u16,
+    product_id: u16,
+    text: Option<&str>,
+) -> Result<(), String> {
+    let failed = || crate::i18n::t("Couldn't change the saved layout definition.").to_string();
+    let path = config.map(|root| via_definition_path(&root, vendor_id, product_id)).ok_or_else(failed)?;
+    let Some(text) = text else {
+        return match std::fs::remove_file(&path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(failed()),
+            _ => Ok(()),
+        };
+    };
+    let id = served_via_definition(text)
+        .and_then(|v| v.get("vendorProductId")?.as_u64())
+        .ok_or_else(|| crate::i18n::t("That file is not a VIA layout definition.").to_string())?;
+    let board = u64::from(vendor_id) * 65536 + u64::from(product_id);
+    if id != board {
+        let hex = |id: u64| format!("{:04X}:{:04X}", id >> 16, id & 0xffff);
+        return Err(crate::i18n::t("This file is for {}, not this keyboard ({}).")
+            .replacen("{}", &hex(id), 1)
+            .replacen("{}", &hex(board), 1));
+    }
+    let temp = path.with_extension("json.tmp");
+    let _ = path.parent().map(std::fs::create_dir_all);
+    if std::fs::write(&temp, text).and_then(|_| std::fs::rename(&temp, &path)).is_err() {
+        let _ = std::fs::remove_file(&temp);
+        return Err(failed());
+    }
+    Ok(())
+}
+
+fn served_via_definition(text: &str) -> Option<Value> {
+    serde_json::from_str::<Value>(text)
+        .ok()
+        .filter(|v| v.get("matrix").is_some_and(Value::is_object) && v.get("layouts").is_some_and(Value::is_object))
+}
+
+fn via_definition(
+    config: Option<std::path::PathBuf>,
+    vendor_id: u16,
+    product_id: u16,
+    download: impl FnOnce(u16, u16) -> Result<Option<String>, String>,
+) -> Result<Option<String>, String> {
+    match config.and_then(|root| std::fs::read_to_string(via_definition_path(&root, vendor_id, product_id)).ok()) {
+        Some(text) => Ok(Some(text)),
+        None => download(vendor_id, product_id),
+    }
+}
+
+fn download_via_definition(vendor_id: u16, product_id: u16) -> Result<Option<String>, String> {
+    let id = vendor_id as u32 * 65536 + product_id as u32;
+    let cache = dirs::cache_dir().map(|d| via_definition_path(&d, vendor_id, product_id));
+    // Check the disk cache first so already-known keyboards never block on
+    // up to two 8-second network requests.
+    if let Some(text) = cache.as_ref().and_then(|c| std::fs::read_to_string(c).ok()) {
+        if served_via_definition(&text).is_some() {
+            return Ok(Some(text));
+        }
+    }
     let mut reached = false;
     for version in ["v3", "v2"] {
         let output = crate::proc::quiet(
@@ -1189,7 +1496,7 @@ fn via_definition(vendor_id: u16, product_id: u16) -> Result<Option<String>, Str
         }
         reached = true;
         let text = String::from_utf8_lossy(&output.stdout).into_owned();
-        if serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|v| v.get("matrix").is_some_and(|m| m.is_object()) && v.get("layouts").is_some_and(|l| l.is_object())) {
+        if served_via_definition(&text).is_some() {
             if let Some(cache) = &cache {
                 let _ = cache.parent().map(std::fs::create_dir_all);
                 let _ = std::fs::write(cache, &text);
@@ -1197,10 +1504,10 @@ fn via_definition(vendor_id: u16, product_id: u16) -> Result<Option<String>, Str
             return Ok(Some(text));
         }
     }
-    match cache.and_then(|c| std::fs::read_to_string(c).ok()) {
-        Some(text) => Ok(Some(text)),
-        None if reached => Ok(None),
-        None => Err("Couldn't download this keyboard's layout from usevia.app.".to_string()),
+    if reached {
+        Ok(None)
+    } else {
+        Err("Couldn't download this keyboard's layout from usevia.app.".to_string())
     }
 }
 
@@ -1242,6 +1549,41 @@ mod tests {
     }
 
     #[test]
+    fn dpi_snaps_onto_a_segmented_grid() {
+        let options: Vec<f64> = (1..1000).map(|n| f64::from(n) * 10.0).chain((0..400).map(|n| 10_000.0 + f64::from(n) * 50.0)).collect();
+        let bounds = DpiBounds { min: 10.0, max: 29_950.0, step: 10.0, options };
+        assert_eq!(bounds.snap(10_010.0, None), Some(10_000.0));
+        assert_eq!(bounds.snap(10_030.0, None), Some(10_050.0));
+        assert_eq!(bounds.snap(10_010.0, Some(10_000.0)), Some(10_050.0));
+        assert_eq!(bounds.snap(10_040.0, Some(10_050.0)), Some(10_000.0));
+        assert_eq!(bounds.snap(9_990.0, Some(9_980.0)), Some(9_990.0));
+        assert_eq!(bounds.snap(29_960.0, Some(29_950.0)), Some(29_950.0));
+        assert_eq!(DpiBounds { options: Vec::new(), ..bounds }.snap(800.0, None), None);
+        let sparse = DpiBounds { min: 400.0, max: 1600.0, step: 400.0, options: vec![400.0, 800.0, 1200.0, 1600.0] };
+        assert_eq!(sparse.snap(1050.0, Some(1100.0)), Some(800.0));
+        assert_eq!(sparse.snap(950.0, Some(900.0)), Some(1200.0));
+    }
+
+    #[test]
+    fn dpi_nudges_to_the_adjacent_option() {
+        let sparse = DpiBounds { min: 400.0, max: 1600.0, step: 400.0, options: vec![400.0, 800.0, 1200.0, 1600.0] };
+        assert_eq!(sparse.nudge(650.0, 400.0), 800.0);
+        assert_eq!(sparse.nudge(650.0, -400.0), 400.0);
+        assert_eq!(sparse.nudge(800.0, 400.0), 1200.0);
+        assert_eq!(sparse.nudge(1600.0, 400.0), 1600.0);
+        assert_eq!(sparse.nudge(400.0, -400.0), 400.0);
+        assert_eq!(sparse.nudge(100.0, -50.0), 100.0);
+        assert_eq!(sparse.nudge(2000.0, 400.0), 2000.0);
+        assert_eq!(sparse.nudge(100.0, 50.0), 400.0);
+        assert_eq!(sparse.nudge(2000.0, -400.0), 1600.0);
+        assert_eq!(DpiBounds { options: Vec::new(), ..sparse }.nudge(650.0, 400.0), 1050.0);
+        let dense = DpiBounds { min: 100.0, max: 30_000.0, step: 50.0, options: (100..=30_000).map(f64::from).collect() };
+        assert_eq!(dense.nudge(800.0, 50.0), 850.0);
+        assert_eq!(dense.nudge(800.0, -50.0), 750.0);
+        assert_eq!(dense.nudge(29_990.0, 50.0), 30_000.0);
+    }
+
+    #[test]
     fn validates_downloaded_images_with_part_extension() {
         let dir = std::env::temp_dir().join(format!("openmouse-art-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1255,5 +1597,60 @@ mod tests {
         assert!(is_valid_image(&good));
         assert!(!is_valid_image(&bad));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn via_root(name: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("openmouse-via-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        root
+    }
+
+    #[test]
+    fn a_saved_via_definition_comes_before_the_download() {
+        let root = via_root("order");
+        let downloaded = |_, _| Ok(Some("downloaded".to_string()));
+        assert_eq!(via_definition(Some(root.clone()), 0x320f, 0x5055, downloaded), Ok(Some("downloaded".to_string())));
+        assert_eq!(via_definition(None, 0x320f, 0x5055, downloaded), Ok(Some("downloaded".to_string())));
+        let path = via_definition_path(&root, 0x320f, 0x5055);
+        assert!(path.ends_with(format!("via-definitions/{}.json", 0x320f_5055)));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "saved").unwrap();
+        assert_eq!(via_definition(Some(root.clone()), 0x320f, 0x5055, |_, _| panic!("downloaded")), Ok(Some("saved".to_string())));
+        assert_eq!(via_definition(Some(root.clone()), 0x320f, 0x5088, downloaded), Ok(Some("downloaded".to_string())));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_via_definition_is_saved_only_for_its_own_board() {
+        let root = via_root("save");
+        let wired = serde_json::json!({ "vendorProductId": 0x320f_5055, "matrix": { "rows": 8, "cols": 16 }, "layouts": { "keys": [] } }).to_string();
+        let error = save_via_definition(Some(root.clone()), 0x320f, 0x5088, Some(&wired)).unwrap_err();
+        assert!(error.contains("320F:5055") && error.contains("320F:5088"), "{error}");
+        assert!(save_via_definition(Some(root.clone()), 0x320f, 0x5055, Some("{\"name\": \"Crush 80\"}")).is_err());
+        assert!(save_via_definition(None, 0x320f, 0x5055, Some(&wired)).is_err());
+        assert!(!root.exists());
+        save_via_definition(Some(root.clone()), 0x320f, 0x5055, Some(&wired)).unwrap();
+        assert_eq!(std::fs::read_to_string(via_definition_path(&root, 0x320f, 0x5055)).unwrap(), wired);
+        save_via_definition(Some(root.clone()), 0x320f, 0x5055, None).unwrap();
+        assert!(!via_definition_path(&root, 0x320f, 0x5055).exists());
+        save_via_definition(Some(root.clone()), 0x320f, 0x5055, None).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_via_definition_file_over_the_limit_is_refused() {
+        let root = via_root("read");
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("definition.json");
+        std::fs::write(&file, "\u{feff}{\"name\": \"Crush 80\"}").unwrap();
+        assert_eq!(read_via_definition_file(&file).unwrap(), "{\"name\": \"Crush 80\"}");
+        std::fs::write(&file, vec![b' '; VIA_DEFINITION_LIMIT as usize]).unwrap();
+        assert!(read_via_definition_file(&file).is_ok());
+        std::fs::write(&file, vec![b' '; VIA_DEFINITION_LIMIT as usize + 1]).unwrap();
+        assert!(read_via_definition_file(&file).is_err());
+        std::fs::write(&file, [0xff, 0xfe, 0x00]).unwrap();
+        assert!(read_via_definition_file(&file).is_err());
+        assert!(read_via_definition_file(&root.join("missing.json")).is_err());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

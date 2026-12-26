@@ -26,7 +26,7 @@ fn theme(saved: &str) -> (&'static str, &'static str, u32, u32) {
 fn choose(tiles: &[(&str, bool)], active: Option<&str>, open: Option<&str>, follows: bool) -> Option<usize> {
     let ready = |wanted: Option<&str>| tiles.iter().position(|(key, ready)| *ready && Some(*key) == wanted);
     if follows {
-        ready(active)
+        active.and_then(|key| crate::active_mouse::pick_active(tiles, key))
     } else {
         ready(open).or_else(|| tiles.iter().position(|(_, ready)| *ready))
     }
@@ -55,7 +55,7 @@ impl AppView {
         let active = crate::active_mouse::last_key();
         let chosen = choose(&tiles, active.as_deref(), self.devices.open.as_deref(), crate::active_mouse::SUPPORTED);
         let Some(Tile { name, display_brand, art, status: TileStatus::Connected(r), .. }) =
-            chosen.map(|i| &self.devices.tiles[i])
+            chosen.map(|i| &self.devices.tiles[self.wired_twin(i).unwrap_or(i)])
         else {
             return crate::obs::Snapshot { show, ..Default::default() };
         };
@@ -118,15 +118,14 @@ impl AppView {
             while let Some(active) = rx.next().await {
                 let updated = view.update(cx, |v: &mut Self, cx| {
                     // Not while a device page is open: connecting moves the selection.
-                    let unread = v.devices.open.is_none()
-                        && v.devices.writing.is_none()
-                        && v.devices.tiles.iter().any(|t| {
-                            Some(&t.key) == active.as_ref()
-                                && !t.keyboard
-                                && matches!(t.status, TileStatus::Idle | TileStatus::Failed(_))
-                        });
-                    if let (true, Some(key)) = (unread, &active) {
-                        v.connect_tile(key, false, cx);
+                    if v.devices.open.is_none() && v.devices.writing.is_none() {
+                        let candidates: Vec<_> = v.devices.tiles.iter()
+                            .map(|t| (t.key.as_str(), !t.keyboard && matches!(t.status, TileStatus::Idle | TileStatus::Failed(_))))
+                            .collect();
+                        if let Some(i) = active.as_deref().and_then(|key| crate::active_mouse::pick_active(&candidates, key)) {
+                            let key = v.devices.tiles[i].key.clone();
+                            v.connect_tile(&key, false, cx);
+                        }
                     }
                     v.refresh_presence(cx);
                     if v.obs.is_running() || v.settings.discord_presence {
@@ -280,6 +279,12 @@ mod tests {
         assert_eq!(choose(&TILES, Some("wireless"), Some("wired"), true), Some(1));
         assert_eq!(choose(&TILES, Some("asleep"), Some("wired"), true), None);
         assert_eq!(choose(&TILES, None, Some("wired"), true), None);
+    }
+
+    #[test]
+    fn receiver_keeps_the_mouse_battery_separate_from_its_keyboard() {
+        let tiles = [("046d:c548#f1", true), ("046d:c548#f2/keyboard", false)];
+        assert_eq!(choose(&tiles, Some("046d:c548"), None, true), Some(0));
     }
 
     #[test]

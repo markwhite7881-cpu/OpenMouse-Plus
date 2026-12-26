@@ -124,7 +124,7 @@ fn acquire_gain(
     Ok(result)
 }
 
-fn verify_reference_dpi(
+pub(super) fn verify_reference_dpi(
     service: &crate::hid::HidService,
     device: &str,
     expected: f64,
@@ -222,6 +222,8 @@ impl AppView {
         }) {
             page.stop("Reference learning cancelled.");
         }
+        self.verification = None;
+        self.sync_foreground_watch(cx);
         self.match_notice("Background matching is off.".into(), false, cx);
     }
 
@@ -545,7 +547,7 @@ impl AppView {
             || !self
                 .games
                 .iter()
-                .any(|g| &g.id == game && g.executables == job.executables)
+                .any(|g| &g.id == game && g.matching_executables() == job.executables)
         {
             return Some("Learning stopped because the selected game, mouse or profile changed.");
         }
@@ -645,9 +647,13 @@ impl AppView {
         game: &str,
         device: &str,
         active_dpi: Option<f64>,
+        prev_dpi: Option<f64>,
         error: Option<&str>,
         cx: &mut Context<Self>,
     ) {
+        if let (None, Some(dpi)) = (error, active_dpi) {
+            self.arm_transfer_check(game, device, dpi, prev_dpi, cx);
+        }
         let Some(page) = self
             .turnscale_page
             .as_mut()
@@ -689,6 +695,10 @@ impl AppView {
         if !r.values_verified {
             return;
         }
+        if !self.unambiguous_mouse(&target.1) {
+            self.match_notice(crate::ui_format!("Two mice share a receiver identity. Disconnect one before measuring.", "У двух мышей одинаковый идентификатор. Отключите одну перед замером."), true, cx);
+            return;
+        }
         let purpose = if reference {
             let Some(dpi) = r.dpi else { return };
             if !self.reference_dpi_is_stable(&target, profile.as_ref(), dpi) {
@@ -706,7 +716,7 @@ impl AppView {
             .games
             .iter()
             .find(|g| g.id == target.0)
-            .map(|g| g.executables.clone())
+            .map(|g| g.matching_executables())
         else {
             self.match_notice(
                 "Add the game's executable through Games → Add game or app, then use that profile."
@@ -720,6 +730,8 @@ impl AppView {
             Progress(Progress),
             Finished(Result<(f64, Option<f64>), String>),
         }
+        self.verification = None;
+        self.sync_foreground_watch(cx);
         self.cancel_background_match();
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -859,7 +871,7 @@ impl AppView {
                     .and_then(|t| eligibility(t, profile.as_ref()).ok())
                     .and_then(|(_, bounds)| hardware_match(requested, 1., gain, bounds));
                 if let Some(matched) = matched {
-                    self.store_match(target, matched, Some(gain), saved_sensitivity, cx);
+                    self.store_match(target, matched, Some(gain), saved_sensitivity, CheckMode::Requested, cx);
                 } else {
                     self.match_notice(
                         "Could not match the reference within this mouse’s supported DPI range."
@@ -916,7 +928,7 @@ impl AppView {
                     && g.running
                     && self
                         .profile_for(&g.id, device)
-                        .is_some_and(|p| p.auto_apply && p.is_meaningful())
+                        .is_some_and(|p| p.auto_apply && p.is_meaningful() && self.in_force(&g.id, &p))
             })
         {
             return false;
@@ -1004,6 +1016,7 @@ mod tests {
             brand: String::new(),
             display_brand: String::new(),
             keyboard: false,
+            stock_art: None,
             art: None,
             status: TileStatus::Connected(r),
         });
@@ -1236,6 +1249,8 @@ mod tests {
             .push(crate::app::profile_ui::ProfileOverride {
                 game_id: "other".into(),
                 game_name: "Other game".into(),
+                pointer_speed: false,
+                pending_pointer_speed: None,
                 device: key.into(),
             });
         assert!(!view.can_switch_profile(game, key, &learned));

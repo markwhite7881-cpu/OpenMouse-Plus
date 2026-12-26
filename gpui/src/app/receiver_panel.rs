@@ -5,6 +5,7 @@
 use crate::app::widgets::ui_text;
 use super::*;
 use crate::hid::{ControlSpec, Section};
+use crate::macro_runner::keymap::{shortcut_label, symbol_name};
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
 
 const BUTTON_PREFIX: &str = "keychron.button/";
@@ -129,7 +130,7 @@ impl AppView {
     }
 
     pub(super) fn render_receiver(&self, sections: &[Section], cx: &mut Context<Self>) -> AnyElement {
-        let mut col = div().flex().flex_col().gap_3().flex_1().min_w_0().max_w(px(720.));
+        let mut col = div().flex().flex_col().gap_3().flex_1().min_w_0();
         col = col.child(self.render_receiver_buttons(sections, cx));
         if let Some(lights) = sections.iter().find(|s| s.title == "Receiver lighting") {
             let mut card = panel(cx).child(
@@ -291,7 +292,7 @@ impl AppView {
                 Some(key) if !key.contains('+') || key.len() == 1 => {
                     let mut parts = held.clone();
                     parts.push(key);
-                    (key.to_string(), format!("{KEY_PREFIX}{}", parts.join("+")))
+                    (shortcut_label(key), format!("{KEY_PREFIX}{}", parts.join("+")))
                 }
                 Some(_) => continue,
                 None => (action.to_string(), action.to_string()),
@@ -320,17 +321,6 @@ fn key_name(key: &str) -> Option<String> {
         "backspace" => "Backspace",
         "tab" => "Tab",
         "space" => "Space",
-        "-" => "Minus",
-        "=" => "Equal",
-        "[" => "BracketLeft",
-        "]" => "BracketRight",
-        "\\" => "Backslash",
-        ";" => "Semicolon",
-        "'" => "Quote",
-        "`" => "Backquote",
-        "," => "Comma",
-        "." => "Period",
-        "/" => "Slash",
         "capslock" => "CapsLock",
         "printscreen" => "PrintScreen",
         "scrolllock" => "ScrollLock",
@@ -346,7 +336,7 @@ fn key_name(key: &str) -> Option<String> {
         "down" => "ArrowDown",
         "up" => "ArrowUp",
         "numlock" => "NumLock",
-        _ => "",
+        _ => symbol_name(key).unwrap_or_default(),
     };
     if !named.is_empty() {
         return Some(named.to_string());
@@ -358,15 +348,37 @@ fn key_name(key: &str) -> Option<String> {
 
 /// `Keyboard: Ctrl+Shift+A`, with modifiers in the receiver's order.
 pub(super) fn combination(keystroke: &Keystroke) -> Option<String> {
-    let held = keystroke.modifiers;
-    let mut parts: Vec<String> = [held.control, held.shift, held.alt, held.platform]
+    let mut modifiers = keystroke.modifiers;
+    let key = match crate::macro_runner::keymap::layout_key(&keystroke.key) {
+        Some((key, state)) => {
+            modifiers.shift |= state & 1 != 0;
+            modifiers.control |= state & 2 != 0;
+            modifiers.alt |= state & 4 != 0;
+            key
+        }
+        None if cfg!(target_os = "windows") && keystroke.key.chars().count() == 1 => return None,
+        None => key_name(&keystroke.key)?,
+    };
+    let mut parts = held(modifiers);
+    parts.push(key);
+    Some(format!("{KEY_PREFIX}{}", parts.join("+")))
+}
+
+fn held(m: gpui_kit::Modifiers) -> Vec<String> {
+    [m.control, m.shift, m.alt, m.platform]
         .into_iter()
         .zip(MODIFIERS)
         .filter(|(down, _)| *down)
         .map(|(_, name)| name.to_string())
-        .collect();
-    parts.push(key_name(&keystroke.key)?);
-    Some(format!("{KEY_PREFIX}{}", parts.join("+")))
+        .collect()
+}
+
+pub(super) fn modifiers_alone(now: gpui_kit::Modifiers, before: gpui_kit::Modifiers) -> Option<String> {
+    let pressed = (now.control && !before.control)
+        || (now.shift && !before.shift)
+        || (now.alt && !before.alt)
+        || (now.platform && !before.platform);
+    pressed.then(|| format!("{KEY_PREFIX}{}", held(now).join("+")))
 }
 
 impl AppView {
@@ -376,7 +388,7 @@ impl AppView {
         let handle = self.receiver.listen.clone()?;
         let (fg, muted, accent) = (cx.theme().foreground, cx.theme().muted_foreground, cx.theme().primary);
         let heard = self.receiver.heard.clone();
-        let shown = heard.as_deref().map(|h| h.trim_start_matches(KEY_PREFIX).to_string());
+        let shown = heard.as_deref().map(shortcut_label);
         let focus = handle.clone();
         let boxed = div()
             .id("receiver-listen")
@@ -391,12 +403,12 @@ impl AppView {
             .cursor_pointer()
             .text_sm()
             .text_color(if shown.is_some() { fg } else { muted })
-            .child(shown.unwrap_or_else(|| "Click here, then press a key or combination".to_string()))
+            .child(shown.unwrap_or_else(|| crate::i18n::t("Click here, then press a key or combination").to_string()))
             .on_click(cx.listener(move |_, _, window, cx| window.focus(&focus, cx)))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 // The press is the value, not a shortcut for the app.
                 cx.stop_propagation();
-                if let Some(action) = combination(&event.keystroke) {
+                if let Some(action) = combination(&event.keystroke).filter(|a| !a.ends_with("IntlBackslash")) {
                     this.receiver.heard = Some(action);
                     cx.notify();
                 }
@@ -428,6 +440,20 @@ mod tests {
         assert_eq!(action("left").as_deref(), Some("Keyboard: ArrowLeft"));
         assert_eq!(action("cmd-7").as_deref(), Some("Keyboard: Win+7"));
         assert_eq!(action("menu"), None);
+    }
+
+    #[test]
+    fn a_modifier_alone_is_heard_on_press_not_release() {
+        use super::modifiers_alone;
+        use gpui_kit::Modifiers;
+        let none = Modifiers::default();
+        let ctrl = Modifiers { control: true, ..none };
+        let ctrl_shift = Modifiers { shift: true, ..ctrl };
+        assert_eq!(modifiers_alone(ctrl, none).as_deref(), Some("Keyboard: Ctrl"));
+        assert_eq!(modifiers_alone(ctrl_shift, ctrl).as_deref(), Some("Keyboard: Ctrl+Shift"));
+        assert_eq!(modifiers_alone(Modifiers { platform: true, ..none }, none).as_deref(), Some("Keyboard: Win"));
+        assert_eq!(modifiers_alone(ctrl, ctrl_shift), None);
+        assert_eq!(modifiers_alone(none, ctrl), None);
     }
 
     #[test]

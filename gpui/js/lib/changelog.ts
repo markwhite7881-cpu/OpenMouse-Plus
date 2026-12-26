@@ -22,6 +22,17 @@ export interface ChangelogEntry {
 }
 
 export const CHANGELOG: ChangelogEntry[] = [{
+  version: "1.5.0",
+  date: "2026-12-26",
+  changes: [
+    "New: OpenMouse+ checks the result of a sensitivity transfer using fresh in-game turns. You can undo the transfer.",
+    "New: Game profiles can follow window focus and set Windows pointer speed.",
+    "New: Battery history, remaining time, full-charge alerts and automatic polling rate control.",
+    "New: Interactive button maps, G-Shift and a macro library for compatible mice.",
+    "Improved: More mouse and keyboard drivers, local VIA imports, settings search and USB hub detection.",
+    "Fixed: DPI follows the supported steps. Logitech Host settings recover after sleep.",
+  ],
+}, {
   version: "1.4.1",
   date: "2026-12-06",
   changes: [

@@ -390,37 +390,41 @@ mod tests {
             .collect()
     }
 
+    fn observe_room(fov: f64, origin: f64, rate: f64) -> f64 {
+        let mut consensus = Consensus::default();
+        let mut answer = None;
+        for (i, counts) in [
+            90_i64, -126, 110, -86, 99, 148, -113, 88, -141, 107, -123, 96, 105, -95,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let heading = origin + 17.0 * i as f64;
+            let before = room(heading, fov);
+            let after = room(heading + counts as f64 * rate, fov);
+            if let Some(angle) = crate::turnscale_vision::rotation(&before, &after) {
+                answer = consensus
+                    .add(
+                        angle,
+                        counts,
+                        Duration::from_millis(90 + 30 * (i % 4) as u64),
+                        false,
+                    )
+                    .1;
+            }
+            if answer.is_some() {
+                break;
+            }
+        }
+        answer.unwrap_or_else(|| panic!("No consensus at {fov}° FOV with {rate}° per count"))
+    }
+
     #[test]
     fn rendered_game_to_supported_dpi_without_a_game_formula() {
         use crate::turnscale::{distance, match_dpi};
         let desired = distance(1600., 1., 0.052).unwrap();
         for fov in [78., 102.] {
-            let mut consensus = Consensus::default();
-            let mut answer = None;
-            for (i, counts) in [
-                90_i64, -126, 110, -86, 99, 148, -113, 88, -141, 107, -123, 96, 105, -95,
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let heading = 11.0 + 17.0 * i as f64;
-                let before = room(heading, fov);
-                let after = room(heading + counts as f64 * 0.052, fov);
-                if let Some(angle) = crate::turnscale_vision::rotation(&before, &after) {
-                    answer = consensus
-                        .add(
-                            angle,
-                            counts,
-                            Duration::from_millis(90 + 30 * (i % 4) as u64),
-                            false,
-                        )
-                        .1;
-                }
-                if answer.is_some() {
-                    break;
-                }
-            }
-            let gain = answer.unwrap_or_else(|| panic!("No consensus at {fov}° FOV"));
+            let gain = observe_room(fov, 11., 0.052);
             assert!(
                 (gain / 0.052 - 1.).abs() < 0.025,
                 "recovered gain {gain} at {fov}° FOV"
@@ -428,5 +432,29 @@ mod tests {
             let (dpi, _) = match_dpi(desired, 1., gain, 100., 32000., 100.).unwrap();
             assert_eq!(dpi, 1600.);
         }
+    }
+
+    #[test]
+    fn post_transfer_detects_drift_from_a_second_set_of_rendered_turns() {
+        use crate::profiles::GameProfile;
+        use crate::turnscale::{distance, match_dpi};
+        use crate::turnscale_check::Check;
+        let reference = distance(1600., 1., 0.052).unwrap();
+        let first = observe_room(78., 11., 0.052);
+        let (dpi, _) = match_dpi(reference, 1., first, 100., 32000., 100.).unwrap();
+        let profile = GameProfile {
+            dpi: Some(dpi),
+            turnscale_gain: Some(first),
+            ..Default::default()
+        };
+        let mut check = Check::pending(reference, &profile, &GameProfile::default(), Some(800.)).unwrap();
+        assert!(check.error_percent().is_none());
+        // Only the view has changed. Fresh rotations should still agree with the reference.
+        check.measured_cm = check.measured(observe_room(102., 83., 0.052));
+        assert!(check.error_percent().unwrap().abs() < 3.);
+        // The game changed its sensitivity by 25%. The same turn now takes 20% less travel.
+        check.measured_cm = check.measured(observe_room(102., 47., 0.065));
+        let delta = check.error_percent().unwrap();
+        assert!((delta + 20.).abs() < 3., "measured {delta}%");
     }
 }

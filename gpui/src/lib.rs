@@ -13,6 +13,8 @@ pub mod hid;
 pub mod hid_access;
 mod hotplug;
 pub mod logging;
+pub mod logitech_wake;
+pub mod macro_runner;
 mod local_theme;
 pub mod native_window;
 pub mod obs;
@@ -21,8 +23,10 @@ pub mod presence_text;
 pub mod proc;
 pub mod tray;
 pub mod profiles;
+pub mod pointer_speed;
 mod turnscale;
 mod turnscale_auto;
+mod turnscale_check;
 mod turnscale_capture;
 mod turnscale_vision;
 #[cfg(windows)]
@@ -44,5 +48,7 @@ mod wallpaper_win;
 pub mod i18n;
 mod i18n_app;
 mod i18n_device;
+mod i18n_keyboard;
+mod i18n_updates;
 
 rust_i18n::i18n!("locales", fallback = "en");

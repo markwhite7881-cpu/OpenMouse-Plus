@@ -25,8 +25,8 @@ fn tile_action(tile: &Tile) -> &'static str {
     }
 }
 
-fn connection_error(error: &str) -> String {
-    if super::device_io::is_sleep_timeout_error(error) {
+fn connection_error(keyboard: bool, error: &str) -> String {
+    if super::device_io::asleep(keyboard, error) {
         crate::ui_format!("{error} · Wake the device and retry.", "{error} · Разбудите устройство и повторите попытку.", error = crate::i18n::tr(&error.to_string()))
     } else {
         error.to_string()
@@ -52,6 +52,10 @@ fn tile_status(tile: &Tile, cx: &App) -> Div {
 impl AppView {
     pub(super) fn render_overview(&self, view_width: f32, cx: &mut Context<Self>) -> AnyElement {
         let devices = &self.devices;
+        let visible: Vec<&Tile> = devices.tiles.iter().enumerate()
+            .filter(|(i, _)| !self.hidden_twin(*i))
+            .map(|(_, tile)| tile)
+            .collect();
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
         let sidebar = self.sidebar_width();
@@ -72,8 +76,8 @@ impl AppView {
                     .flex_col()
                     .gap_1()
                     .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::text("Devices")))
-                    .when(!devices.tiles.is_empty(), |title| title.child(
-                        div().text_sm().text_color(muted).child(match devices.tiles.len() {
+                    .when(!visible.is_empty(), |title| title.child(
+                        div().text_sm().text_color(muted).child(match visible.len() {
                             1 => crate::i18n::text("1 device detected").to_string(),
                             n => crate::ui_format!("{n} devices detected", "Обнаружено устройств: {n}"),
                         }),
@@ -93,17 +97,18 @@ impl AppView {
 
         // Keep the last selected device prominent when it is connected. A
         // sleeping receiver should never displace another device's live data.
-        let selected = devices.tiles.get(devices.selected);
+        let selected = devices.tiles.get(self.wired_twin(devices.selected).unwrap_or(devices.selected))
+            .filter(|t| visible.iter().any(|shown| shown.key == t.key));
         let featured = selected
             .filter(|tile| matches!(tile.status, TileStatus::Connected(_)))
-            .or_else(|| devices.tiles.iter().find(|tile| matches!(tile.status, TileStatus::Connected(_))))
+            .or_else(|| visible.iter().copied().find(|tile| matches!(tile.status, TileStatus::Connected(_))))
             .or(selected)
-            .or_else(|| devices.tiles.first());
+            .or_else(|| visible.first().copied());
         if let Some(tile) = featured {
             page = page.child(self.motion.row(self.featured_device(tile, inner_width, cx)));
-            if devices.tiles.len() > 1 {
+            if visible.len() > 1 {
                 let mut list = panel(cx).p_0().gap_0().overflow_hidden();
-                for (index, other) in devices.tiles.iter().filter(|other| other.key != tile.key).enumerate() {
+                for (index, other) in visible.iter().filter(|other| other.key != tile.key).enumerate() {
                     if index > 0 {
                         list = list.child(div().pl(px(80.)).pr_4().child(divider(cx)));
                     }
@@ -221,7 +226,7 @@ impl AppView {
                     .child(div().text_sm().text_color(muted).child(ui_text(tile_kind(tile)))),
             );
         if let TileStatus::Failed(error) = &tile.status {
-            summary = summary.child(div().text_sm().text_color(cx.theme().danger).child(ui_text(connection_error(error))));
+            summary = summary.child(div().text_sm().text_color(cx.theme().danger).child(ui_text(connection_error(tile.keyboard, error))));
         }
         summary = summary.child(h_flex().child(configure));
 
@@ -295,7 +300,7 @@ impl AppView {
                 row
             }
             TileStatus::Connecting => subtitle.child(crate::i18n::text("· Connecting…")),
-            TileStatus::Failed(error) => subtitle.child(format!("· {}", crate::i18n::tr(&connection_error(error)))),
+            TileStatus::Failed(error) => subtitle.child(format!("· {}", crate::i18n::tr(&connection_error(tile.keyboard, error)))),
             TileStatus::Idle => subtitle,
         };
         h_flex()

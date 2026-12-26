@@ -12,8 +12,11 @@
 // the library's registry is authoritative here. A brand or protocol added
 // upstream now arrives in this app with no change at all.
 
+import { DEVICE_DRIVERS as KEYBOARD_DRIVERS } from "@openmouse/keyboard-protocol/drivers/registry";
+import { LOGITECH_RECEIVER_PRODUCTS } from "@openmouse/keyboard-protocol/logitech";
 import { DEVICE_DRIVERS } from "@openmouse/protocol/drivers/registry";
 import { SUPPORTED_HID_FILTERS, VENDOR_ID } from "@openmouse/protocol/drivers/vendors";
+import { BITMOUSE_PRODUCTS, BITMOUSE_USAGE, BITMOUSE_USAGE_PAGE } from "@openmouse/protocol/bitmouse";
 import type { MouseStatus } from "@openmouse/protocol/drivers/mouse-types";
 import { TauriHidDevice, type HidInterfaceInfo } from "./tauri-hid-device";
 
@@ -21,7 +24,8 @@ import { TauriHidDevice, type HidInterfaceInfo } from "./tauri-hid-device";
 export interface SupportedClient {
   open(onReport?: (report: unknown) => void): Promise<void>;
   close(): Promise<void>;
-  readStatus(): Promise<MouseStatus>;
+  /** Only the Attack Shark X11 driver reads the flag; others ignore it. */
+  readStatus(readX11Configuration?: boolean): Promise<MouseStatus>;
 }
 
 export interface BrandedCandidate {
@@ -115,6 +119,19 @@ export function candidatesForVendorId(vendorId: number, productId: number): Bran
   }));
 }
 
+function matches(driver: Pick<BrandedCandidate, "supports">, device: HIDDevice): boolean {
+  try {
+    return driver.supports(device);
+  } catch {
+    return false;
+  }
+}
+
+function isKeyboard(device: HIDDevice): boolean {
+  const sharedReceiver = device.vendorId === VENDOR_ID.logitech && LOGITECH_RECEIVER_PRODUCTS.has(device.productId);
+  return !sharedReceiver && KEYBOARD_DRIVERS.some((driver) => driver.brand !== "VIA" && matches(driver, device));
+}
+
 /**
  * The drivers to try for one interface, best first.
  *
@@ -135,6 +152,7 @@ export function candidatesForDevice(info: HidInterfaceInfo): BrandedCandidate[] 
   const all = candidatesForVendorId(info.vendorId, info.productId);
   // A driver whose predicate throws is one that cannot drive this device.
   const probe = new TauriHidDevice(info, all[0]?.preferredCollection);
+  if (isKeyboard(probe)) return [];
   // WebHID exposes each USB HID interface as its own HIDDevice, whereas
   // openmouse-hid merges every interface of a (vendorId, productId) into one
   // HidInterface. Drivers that expect a single-collection interface (such as
@@ -149,19 +167,25 @@ export function candidatesForDevice(info: HidInterfaceInfo): BrandedCandidate[] 
         )
       : [];
   const probes = [probe, ...singleProbes];
-  const matches = (candidate: BrandedCandidate, target: TauriHidDevice): boolean => {
-    try {
-      return candidate.supports(target);
-    } catch {
-      return false;
-    }
-  };
   const claimed = all.filter((candidate) => probes.some((target) => matches(candidate, target)));
+  // ATK's BITMOUSE driver is the one `isSupported` in the protocol that also
+  // requires the collection to *list* output report 8 (a browser always
+  // does). The Rust side merges collections from per-interface descriptors
+  // and, for an interface whose descriptor could not be read, contributes
+  // only its `(usage_page, usage)` - so a BITMOUSE mouse can arrive with
+  // the ff05 collection present but no report ids, claim nothing, and be
+  // dropped below as unknown (the A9 Plus 2.0+ on Windows). The pid list
+  // comes from ATK HUB and the driver verifies the paired mouse's identity
+  // before reporting or writing through a receiver, so pid + ff05
+  // collection is specific enough to offer the driver; its own reads then
+  // decide whether it answers.
+  const bitmouse = bitmouseFallback(info, all, probe);
+  const withBitmouse = bitmouse && !claimed.includes(bitmouse) ? [...claimed, bitmouse] : claimed;
   // The vendor fallback only exists for hosts that cannot read report
   // descriptors. Where collections are known, a device no driver claims is not
   // in the protocol and must not be offered (it showed up as "Unknown device").
-  const eligible = claimed.length > 0
-    ? claimed
+  const eligible = withBitmouse.length > 0
+    ? withBitmouse
     : info.collections && info.collections.length > 0
       ? []
       : all.filter((candidate) => brandServesVendor(candidate.brand, info.vendorId));
@@ -178,7 +202,39 @@ export function candidatesForDevice(info: HidInterfaceInfo): BrandedCandidate[] 
       }),
     );
   };
-  return eligible.slice().sort((a, b) => bestScore(b) - bestScore(a));
+  const scored = eligible.map((candidate) => ({ candidate, score: bestScore(candidate) }));
+  scored.sort((a, b) => b.score - a.score);
+  return scored.map((entry) => entry.candidate);
+}
+
+/**
+ * The ATK BITMOUSE candidate for a known BITMOUSE pid carrying the ff05
+ * configuration collection, or null when this device is not one. Identified
+ * by the client its `create` builds, the same constructor-name check
+ * `scan.ts` already uses for the Attack Shark X11.
+ */
+function bitmouseFallback(
+  info: HidInterfaceInfo,
+  all: BrandedCandidate[],
+  probe: TauriHidDevice,
+): BrandedCandidate | null {
+  if (info.vendorId !== VENDOR_ID.atk || !BITMOUSE_PRODUCTS.has(info.productId)) return null;
+  const hasConfigCollection = (collections: readonly HIDCollectionInfo[]): boolean =>
+    collections.some(
+      (collection) =>
+        (collection.usagePage === BITMOUSE_USAGE_PAGE && collection.usage === BITMOUSE_USAGE)
+        || (collection.children && hasConfigCollection(collection.children)),
+    );
+  if (!info.collections || !hasConfigCollection(info.collections)) return null;
+  return (
+    all.find((candidate) => {
+      try {
+        return candidate.create(probe)?.constructor.name === "AtkBitmouseHidClient";
+      } catch {
+        return false;
+      }
+    }) ?? null
+  );
 }
 
 /** Registry brand name → the vendor ids `VENDOR_ID` lists for that brand. */
@@ -187,4 +243,60 @@ function brandServesVendor(brand: string, vendorId: number): boolean {
   return Object.entries(VENDOR_ID).some(
     ([key, id]) => normalise(key) === normalise(brand) && id === vendorId,
   );
+}
+
+/**
+ * Drivers that attach model-specific setters during `readStatus()` and retain
+ * write-only shadow state (DPI table, button map, lighting) across calls.
+ * Keep the JS instance per interface while still opening/closing its HID
+ * transport around every read or write.
+ */
+const RETAINED_DRIVER_NAMES = new Set(["KmartHidClient"]);
+const retainedClients = new Map<string, { interfaceKey: string; connectionToken: string; client: SupportedClient }>();
+
+export function createCandidateClient(
+  info: HidInterfaceInfo,
+  candidate: BrandedCandidate,
+): SupportedClient | null {
+  const cacheKey = `${info.key}::${candidate.brand}`;
+  const token = info.connectionToken ?? "";
+  const existing = retainedClients.get(cacheKey);
+  if (existing && existing.connectionToken === token) return existing.client;
+  if (existing) retainedClients.delete(cacheKey);
+  const client = candidate.create(new TauriHidDevice(info, candidate.preferredCollection));
+  if (client && RETAINED_DRIVER_NAMES.has(client.constructor.name)) {
+    retainedClients.set(cacheKey, { interfaceKey: info.key, connectionToken: token, client });
+  }
+  return client;
+}
+
+export function displayBrand(info: HidInterfaceInfo, candidate: BrandedCandidate): string {
+  try {
+    const client = candidate.create(new TauriHidDevice(info, candidate.preferredCollection));
+    return (client as { deviceBrand?: () => string } | null)?.deviceBrand?.() || candidate.brand;
+  } catch {
+    return candidate.brand;
+  }
+}
+
+/** Drop all retained driver instances for an interface (on disconnect / transport loss). */
+export function dropRetainedClients(interfaceKey: string): void {
+  for (const [cacheKey, entry] of retainedClients) {
+    if (entry.interfaceKey === interfaceKey) retainedClients.delete(cacheKey);
+  }
+}
+
+/** Evict retained driver instances whose physical interface disappeared or changed connection token. */
+export function pruneRetainedClients(activeTokens: ReadonlyMap<string, string>): void {
+  for (const [cacheKey, entry] of retainedClients) {
+    const token = activeTokens.get(entry.interfaceKey);
+    if (token === undefined || token !== entry.connectionToken) {
+      retainedClients.delete(cacheKey);
+    }
+  }
+}
+
+/** True only when an error indicates physical disconnect / transport loss (not sleep or validation). */
+export function isTransportDisconnectError(message: string): boolean {
+  return /disconnect|no such device|not found|not open|gone|input\/output error|io error|device.*closed|failed to open/i.test(message);
 }

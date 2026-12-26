@@ -41,12 +41,27 @@ export interface HidInterfaceInfo {
    * this to decide whether they can drive the device.
    */
   collections: HIDCollectionInfo[];
+  /** Physical connection fingerprint from Rust `hid_list_interfaces` (sorted OS paths + serials). */
+  connectionToken?: string;
+  /** Physical receiver key of a shared-receiver keyboard (its `key` is the logical `/keyboard` one). */
+  receiverKey?: string;
 }
 
 interface HidInputReportPayload {
   key: string;
   reportId: number;
-  data: number[];
+  data: number[] | Uint8Array;
+}
+
+interface BinaryHidHost {
+  hidSendReport?: (key: string, vendorId: number, productId: number, reportId: number, data: Uint8Array) => Promise<void>;
+  hidSendFeatureReport?: (key: string, vendorId: number, productId: number, reportId: number, data: Uint8Array) => Promise<void>;
+  hidGetFeatureReport?: (key: string, vendorId: number, productId: number, reportId: number, length: number) => Promise<Uint8Array>;
+  hidGetInputReport?: (key: string, vendorId: number, productId: number, reportId: number, length: number) => Promise<Uint8Array>;
+}
+
+function binaryHost(): BinaryHidHost | undefined {
+  return (globalThis as unknown as { __host?: BinaryHidHost }).__host;
 }
 
 function toBytes(data: BufferSource): Uint8Array {
@@ -81,6 +96,7 @@ export class TauriHidDevice implements HIDDevice {
   readonly collections: readonly HIDCollectionInfo[];
   opened = false;
 
+  private readonly infoKey: string;
   private readonly listeners = new Set<(event: HIDInputReportEvent) => void>();
   private readonly preferred?: PreferredCollection;
   private unlisten: UnlistenFn | null = null;
@@ -90,12 +106,16 @@ export class TauriHidDevice implements HIDDevice {
     this.productId = info.productId;
     this.productName = info.productString;
     this.collections = info.collections ?? [];
+    // Native commands and input reports are keyed by the physical interface;
+    // shared-receiver keyboards keep their logical `/keyboard` key for tiles.
+    this.infoKey = info.receiverKey ?? info.key;
     this.preferred = preferred;
   }
 
   async open(): Promise<void> {
     if (this.opened) return;
     await invoke("hid_open", {
+      key: this.infoKey,
       vendorId: this.vendorId,
       productId: this.productId,
       preferredUsagePage: this.preferred?.usagePage,
@@ -103,7 +123,8 @@ export class TauriHidDevice implements HIDDevice {
     });
     this.unlisten = await listen<HidInputReportPayload>("hid-input-report", (event) => {
       if (event.payload.key !== this.key()) return;
-      const bytes = Uint8Array.from(event.payload.data);
+      const raw = event.payload.data;
+      const bytes = raw instanceof Uint8Array ? raw : Uint8Array.from(raw);
       // HIDInputReportEvent extends DOM's Event in the ambient WebHID types,
       // but no driver here reads Event's own fields (bubbles, target, ...) -
       // only device/reportId/data - so a real Event is not worth
@@ -111,7 +132,7 @@ export class TauriHidDevice implements HIDDevice {
       const report = {
         device: this,
         reportId: event.payload.reportId,
-        data: new DataView(bytes.buffer),
+        data: new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength),
       } as unknown as HIDInputReportEvent;
       for (const listener of this.listeners) listener(report);
     });
@@ -122,25 +143,39 @@ export class TauriHidDevice implements HIDDevice {
     if (!this.opened) return;
     this.unlisten?.();
     this.unlisten = null;
-    await invoke("hid_close", { vendorId: this.vendorId, productId: this.productId });
+    await invoke("hid_close", { key: this.infoKey, vendorId: this.vendorId, productId: this.productId });
     this.opened = false;
   }
 
   async sendReport(reportId: number, data: BufferSource): Promise<void> {
+    const bytes = toBytes(data);
+    const host = binaryHost();
+    if (host?.hidSendReport) {
+      await host.hidSendReport(this.infoKey, this.vendorId, this.productId, reportId, bytes);
+      return;
+    }
     await invoke("hid_send_report", {
+      key: this.infoKey,
       vendorId: this.vendorId,
       productId: this.productId,
       reportId,
-      data: Array.from(toBytes(data)),
+      data: Array.from(bytes),
     });
   }
 
   async sendFeatureReport(reportId: number, data: BufferSource): Promise<void> {
+    const bytes = toBytes(data);
+    const host = binaryHost();
+    if (host?.hidSendFeatureReport) {
+      await host.hidSendFeatureReport(this.infoKey, this.vendorId, this.productId, reportId, bytes);
+      return;
+    }
     await invoke("hid_send_feature_report", {
+      key: this.infoKey,
       vendorId: this.vendorId,
       productId: this.productId,
       reportId,
-      data: Array.from(toBytes(data)),
+      data: Array.from(bytes),
     });
   }
 
@@ -151,7 +186,13 @@ export class TauriHidDevice implements HIDDevice {
     // so the buffer must be large enough to hold the full response.  90 bytes
     // covers every known vendor that uses undocumented feature reports; other
     // brands' shorter reports simply return fewer bytes, which is fine.
+    const host = binaryHost();
+    if (host?.hidGetFeatureReport) {
+      const bytes = await host.hidGetFeatureReport(this.infoKey, this.vendorId, this.productId, reportId, 90);
+      return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    }
     const bytes = await invoke<number[]>("hid_get_feature_report", {
+      key: this.infoKey,
       vendorId: this.vendorId,
       productId: this.productId,
       reportId,
@@ -170,7 +211,13 @@ export class TauriHidDevice implements HIDDevice {
       // Fortunately, Linux/macOS don't block get_feature_report, so we just use that.
       return this.receiveFeatureReport(reportId);
     }
+    const host = binaryHost();
+    if (host?.hidGetInputReport) {
+      const bytes = await host.hidGetInputReport(this.infoKey, this.vendorId, this.productId, reportId, 90);
+      return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    }
     const bytes = await invoke<number[]>("hid_get_input_report", {
+      key: this.infoKey,
       vendorId: this.vendorId,
       productId: this.productId,
       reportId,
@@ -190,8 +237,6 @@ export class TauriHidDevice implements HIDDevice {
   }
 
   private key(): string {
-    const vendor = this.vendorId.toString(16).padStart(4, "0");
-    const product = this.productId.toString(16).padStart(4, "0");
-    return `${vendor}:${product}`;
+    return this.infoKey;
   }
 }

@@ -502,6 +502,8 @@ mod win {
 
     impl Session {
         fn start(device: &str, background: bool, cancelled: &AtomicBool) -> Result<Self, String> {
+            // Raw Input reports VID:PID, not the logical receiver family suffix.
+            let device = device.split_once('#').map_or(device, |(base,_)| base);
             if !device.split_once(':').is_some_and(|(vid, pid)| {
                 [vid, pid]
                     .iter()
@@ -621,6 +623,9 @@ mod win {
         let expected = normalize(expected);
         if expected.is_empty() {
             return false;
+        }
+        if let Some((dir, exe)) = expected.rsplit_once(r"\**\") {
+            return crate::game_watcher::matches_launcher_scope(&process, dir, exe);
         }
         let path = std::path::Path::new(&expected);
         if path.is_absolute() {
@@ -893,6 +898,20 @@ mod win {
             assert!(matches_path(process, "bin/shooter.exe"));
             assert!(!matches_path(process, r"D:\Elsewhere\Shooter.exe"));
             assert!(!matches_path(process, "hooter.exe"));
+        }
+
+        #[test]
+        fn launcher_scopes_accept_nested_games_but_never_an_unrelated_drive_or_helper() {
+            let game = r"C:\Games\Install\bin\Shooter.EXE";
+            let scope = "c:/games/install/**/*";
+            assert!(matches_path(game, scope));
+            assert!(!matches_path(r"C:\Games\Install2\bin\Shooter.exe", scope));
+            assert!(!matches_path(r"C:\Games\Install\launcher.exe", scope));
+            assert!(!matches_path(r"C:\Games\Install\bin\CrashReportClient.exe", scope));
+            assert!(!matches_path(game, "c:/**/*"));
+            assert!(matches_path(game, "c:/**/shooter.exe"));
+            assert!(!matches_path(game, "d:/**/shooter.exe"));
+            assert!(!matches_path(game, "c:/**/other.exe"));
         }
 
         #[test]

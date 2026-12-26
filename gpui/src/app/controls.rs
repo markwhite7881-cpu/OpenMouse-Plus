@@ -3,6 +3,7 @@
 use crate::app::widgets::ui_text;
 use super::device_page::divider;
 use super::*;
+use crate::macro_runner::keymap::{each_key, shortcut_label, typing_key};
 use gpui_kit::base::slider::SliderScale;
 
 /// Swatches offered for lighting colours.
@@ -14,20 +15,65 @@ pub(super) const LIGHT_SWATCHES: [&str; 14] = [
 const BUTTON_NAMES: [&str; 5] = ["Left button", "Right button", "Middle button", "Back", "Forward"];
 /// What each onboard-profile button does out of the box.
 const BUTTON_DEFAULTS: [&str; 5] = ["Left click", "Right click", "Middle click", "Back", "Forward"];
-const BUTTON_ID: &str = "logi.button.primary.";
+pub(super) const BUTTON_ID: &str = "logi.button.primary.";
+/// The same buttons on the layer used while the G-Shift button is held.
+pub(super) const GSHIFT_ID: &str = "logi.button.g-shift.";
+/// `Devices::light_zone` value that writes every lighting zone at once.
+pub(super) const ALL_ZONES: &str = "*";
 
 fn name_of(n: usize) -> String {
-    BUTTON_NAMES.get(n).map(|s| s.to_string()).unwrap_or_else(|| crate::ui_format!("Button {}", "Кнопка {}", n + 1))
+    BUTTON_NAMES
+        .get(n)
+        .map(|s| crate::i18n::t(s).to_string())
+        .unwrap_or_else(|| crate::i18n::tf("Button {n}", &[("n", &(n + 1).to_string())]))
+}
+
+/// A read-only value from the driver: translate it when it is a known word
+/// (Wireless, Ratchet, …), and translate the leading word of each
+/// `Word id · Word id` segment (transports) without touching the ids.
+fn info_value(value: &str) -> String {
+    if let Some(translated) = crate::i18n::lookup(value) {
+        return translated.to_string();
+    }
+    value
+        .split(" · ")
+        .map(|segment| match segment.split_once(' ') {
+            Some((head, rest)) => match crate::i18n::lookup(head) {
+                Some(translated) => format!("{translated} {rest}"),
+                None => segment.to_string(),
+            },
+            None => segment.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+fn option_label(option: &crate::hid::OptionSpec) -> String {
+    let label = &option.label;
+    crate::i18n::lookup(label).map(str::to_string).unwrap_or_else(|| if label.starts_with("Keyboard: ") { shortcut_label(label) } else { label.clone() })
+}
+
+fn local_command(option: &crate::hid::OptionSpec) -> (serde_json::Value, String) {
+    let Some(keys) = option.value.as_str().and_then(|v| v.strip_prefix("Keyboard: ")) else {
+        return (option.value.clone(), option.label.clone());
+    };
+    let local = each_key(keys, typing_key);
+    (serde_json::json!(format!("Keyboard: {local}")), option.label.replace(keys, &shortcut_label(&local)))
 }
 
 /// A command's label from the list, else the recorded keys as written.
 fn command_label(read: &crate::hid::OnboardProfiles, value: &str) -> String {
+    let keys = value.starts_with("Keyboard: ");
     read.commands
         .iter()
         .flat_map(|s| &s.options)
-        .find(|o| o.value.as_str() == Some(value))
-        .map(|o| o.label.clone())
-        .unwrap_or_else(|| value.trim_start_matches("Keyboard: ").to_string())
+        .filter(|o| keys || o.value.as_str() == Some(value))
+        .map(local_command)
+        .find(|(v, _)| v.as_str() == Some(value))
+        .map(|(_, label)| label)
+        .or_else(|| Some(shortcut_label(value)))
+        .map(|label| crate::i18n::lookup(&label).map(str::to_string).unwrap_or(label))
+        .unwrap_or_default()
 }
 
 /// The reminder of the rescue shortcut, when the left button no longer
@@ -39,6 +85,10 @@ fn left_click_note(changed: bool) -> Option<String> {
 
 /// A pressed key or combination as a command value. Logitech buttons also
 /// take F20-F24, which the shared recorder (made for receivers) leaves out.
+fn is_modifier_key(key: &str) -> bool {
+    matches!(key, "shift" | "control" | "alt" | "platform" | "function")
+}
+
 fn recorded(keystroke: &gpui_kit::Keystroke) -> Option<String> {
     let combination = super::receiver_panel::combination;
     combination(keystroke).or_else(|| {
@@ -50,9 +100,11 @@ fn recorded(keystroke: &gpui_kit::Keystroke) -> Option<String> {
 
 /// What each button of a stored profile is set to, as command values.
 fn button_commands(profile: &crate::hid::OnboardProfile) -> Vec<String> {
-    profile
-        .button_assignments
-        .iter()
+    layer_commands(&profile.button_assignments)
+}
+
+fn layer_commands(list: &[serde_json::Value]) -> Vec<String> {
+    list.iter()
         .map(|a| a.get("action").and_then(|v| v.as_str()).unwrap_or("Custom").to_string())
         .collect()
 }
@@ -159,7 +211,7 @@ impl AppView {
                 let scale = 10f64.powi(places as i32);
                 let mut v = ((value.end() as f64 + offset) * scale).round() / scale;
                 if log {
-                    v = ((v / step).round() * step).clamp(min, max);
+                    v = this.dpi_bounds().and_then(|d| d.snap(v, None)).unwrap_or((v / step).round() * step).clamp(min, max);
                 }
                 let sent = match &stepped {
                     Some(values) => values.get(v as usize).cloned().unwrap_or(serde_json::Value::Null),
@@ -198,6 +250,16 @@ impl AppView {
 
     /// One Buttons/Advanced control: label on the left, the control on the right.
     pub(super) fn render_control(&self, c: &crate::hid::ControlSpec, cx: &mut Context<Self>) -> AnyElement {
+        self.render_control_with(c, None, cx)
+    }
+
+    fn render_control_with(
+        &self,
+        c: &crate::hid::ControlSpec,
+        offer: Option<(crate::hid::MacroPanel, i64, String)>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let has_macro = offer.as_ref().is_some_and(|(_, target, _)| self.has_takeover_macro(*target));
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
         let id = c.id.clone();
@@ -238,7 +300,7 @@ impl AppView {
                 let now = live.or(c.current.as_f64()).unwrap_or(c.min.unwrap_or(0.0));
                 let slider = slider_key.as_ref().and_then(|k| self.control_sliders.get(k).cloned());
                 let shown = match (&c.zero_label, now <= c.min.unwrap_or(0.0)) {
-                    (Some(label), true) => label.clone(),
+                    (Some(label), true) => crate::i18n::lookup(label).map(str::to_string).unwrap_or_else(|| label.clone()),
                     _ => format!("{now:.places$}{unit}"),
                 };
                 let row = Self::control_slider_row(slider, shown, cx);
@@ -278,11 +340,11 @@ impl AppView {
                 let has_main = slots.is_some_and(|s| s[0].is_some());
                 let count = slots.map(|s| s.iter().filter(|p| p.is_some()).count()).unwrap_or(0);
                 let button_label = if uploading {
-                    "Uploading…".to_string()
+                    crate::i18n::t("Uploading…").to_string()
                 } else if count > 0 {
                     if crate::i18n::russian() { format!("Загрузить изображения ({count})") } else { format!("Upload {count} visual{}", if count == 1 { "" } else { "s" }) }
                 } else {
-                    "Upload".to_string()
+                    crate::i18n::t("Upload").to_string()
                 };
                 unfolded = Some(self.render_dongle_slots(c, in_profile || uploading, cx));
                 let upload_key = slot_key.clone();
@@ -298,6 +360,7 @@ impl AppView {
             }
             "button" | "saveFile" | "openFile" => {
                 let label = c.options.first().map(|o| o.label.clone()).unwrap_or_else(|| c.label.clone());
+                let label = crate::i18n::lookup(&label).map(str::to_string).unwrap_or(label);
                 let (kind, value) = (c.kind.clone(), c.options.first().map(|o| o.value.clone()).unwrap_or(c.current.clone()));
                 // One-shot hardware/file actions (e.g. dongle image upload/delete,
                 // sensor reset, layout import/export) are not per-game profile settings.
@@ -322,7 +385,14 @@ impl AppView {
                     .or_else(|| c.options.iter().position(|o| o.value == c.current))
                     .unwrap_or(0);
                 let slider = slider_key.and_then(|k| self.control_sliders.get(&k).cloned());
-                Self::control_slider_row(slider, c.options.get(index).map(|o| o.label.clone()).unwrap_or_default(), cx)
+                Self::control_slider_row(
+                    slider,
+                    c.options
+                        .get(index)
+                        .map(option_label)
+                        .unwrap_or_default(),
+                    cx,
+                )
             }
             "choice" if inline_choice => {
                 let mut row = segmented(cx).justify_end();
@@ -366,6 +436,12 @@ impl AppView {
                             },
                         ));
                     }
+                    if let Some((spec, target, name)) = offer.clone() {
+                        grid = grid.child(self.chip(format!("{id}-macro"), if has_macro { "Edit macro".into() } else { "Macro…".into() }, has_macro, cx, move |this, cx| {
+                            this.devices.expanded = None;
+                            this.open_macro(spec.clone(), target, name.clone(), cx)
+                        }));
+                    }
                     unfolded = Some(grid.into_any_element());
                 }
                 let toggle_id = id.clone();
@@ -379,10 +455,15 @@ impl AppView {
                     }))
                     .into_any_element()
             }
+            "info" if id.starts_with("keychron.kb.") || id.starts_with("wooting.kb.") || id.starts_with("kb.info.") => div()
+                .text_sm()
+                .text_color(muted)
+                .child(c.current.as_str().map(crate::i18n::tr).unwrap_or_else(|| c.current.to_string()))
+                .into_any_element(),
             _ => div()
                 .text_sm()
                 .text_color(muted)
-                .child(c.current.as_str().map(str::to_string).unwrap_or_else(|| c.current.to_string()))
+                .child(c.current.as_str().map(info_value).unwrap_or_else(|| c.current.to_string()))
                 .into_any_element(),
         };
         let row = div()
@@ -415,7 +496,21 @@ impl AppView {
         let mut col = div().flex().flex_col().gap_3().flex_1().min_w_0().max_w(px(720.));
         let note = |text: &str| div().text_sm().text_color(muted).child(ui_text(text.to_string()));
 
-        if !onboard_mode {
+        let editing = self.editing_profile();
+        let key = editing.as_ref().map(|(_, device)| device).or(self.devices.open.as_ref());
+        let lent = key.and_then(|key| self.lent_to_game.get(key));
+        if let Some(game) = self.buttons_locked_by() {
+            return col
+                .child(note(&crate::i18n::tf("Locked while {game} is running - your game profile is in control.", &[("game", &game)])))
+                .into_any_element();
+        }
+        if !onboard_mode && !(lent.is_some() && self.running_onboard().is_some()) {
+            if let Some(card) = self.render_host_buttons(r, cx) {
+                col = col.child(card);
+                if editing.is_some() {
+                    return col.into_any_element();
+                }
+            }
             return col
                 .child(note(
                     "Button changes are saved into the mouse's stored profile, which only runs in Onboard memory mode. The mouse is currently under software control.",
@@ -443,7 +538,28 @@ impl AppView {
         };
 
         let label_of = |value: &str| command_label(read, value);
-        let currents = self.shown_button_commands(running);
+        // G-Shift is the mouse's own layer, so game profiles (which save the
+        // standard layer only) don't offer it.
+        let has_gshift = !running.g_shift_assignments.is_empty() && self.editing_profile().is_none();
+        let gshift = has_gshift && self.devices.button_gshift;
+        let prefix = if gshift { GSHIFT_ID } else { BUTTON_ID };
+        let currents =
+            if gshift { layer_commands(&running.g_shift_assignments) } else { self.shown_button_commands(running) };
+        if has_gshift {
+            let layers = segmented(cx)
+                .child(self.chip("buttons-layer-standard".into(), "Standard".into(), !gshift, cx, |this, cx| {
+                    this.devices.button_gshift = false;
+                    cx.notify();
+                }))
+                .child(self.chip("buttons-layer-gshift".into(), "G-Shift".into(), gshift, cx, |this, cx| {
+                    this.devices.button_gshift = true;
+                    cx.notify();
+                }));
+            col = col.child(layers);
+            if gshift {
+                col = col.child(note("What each button does while the button set to G-Shift is held."));
+            }
+        }
         let mut card = div()
             .flex()
             .flex_col()
@@ -458,15 +574,36 @@ impl AppView {
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(fg)
-                    .child(crate::ui_format!("Profile {} - buttons", "Профиль {} — кнопки", running.sector)),
+                    .child(if gshift {
+                        crate::i18n::tf("Profile {n} - G-Shift buttons", &[("n", &running.sector.to_string())])
+                    } else {
+                        crate::i18n::tf("Profile {n} - buttons", &[("n", &running.sector.to_string())])
+                    }),
             );
+        // Only the standard layer offers macros.
+        let button_macros = self.button_macro_spec(r).filter(|_| !gshift);
+        let map = self.open_button_map().filter(|_| r.onboard_profiles_writable);
+        let mut marked: Vec<super::button_map::MapButton> = Vec::new();
+        let mut rows: Vec<AnyElement> = Vec::new();
         for (n, current) in currents.iter().enumerate() {
             let label = name_of(n);
-            if r.onboard_profiles_writable {
+            let offer = button_macros.as_ref().and_then(|spec| super::macro_panel::row_target(spec, n).map(|t| (spec.clone(), t, label.clone())));
+            let shown = super::macro_panel::row_label(
+                offer.as_ref().map(|(spec, target, _)| (spec, *target)),
+                |target| self.has_takeover_macro(target),
+                label_of(current),
+            );
+            let shown = match offer.as_ref().filter(|_| shown == "Macro") {
+                Some((spec, target, _)) => self.macro_label(spec, *target),
+                None => shown,
+            };
+            if map.as_ref().is_some_and(|(_, map)| map.marks(n)) {
+                marked.push(super::button_map::MapButton { n, label, shown, offer });
+            } else if r.onboard_profiles_writable {
                 // The whole row opens the button's picker (render_button_modal).
-                let id = format!("{BUTTON_ID}{n}");
+                let id = format!("{prefix}{n}");
                 let hover = Hsla { a: 0.06, ..fg };
-                card = card.child(
+                rows.push(
                     h_flex()
                         .id(SharedString::from(format!("choose-{id}")))
                         .justify_between()
@@ -477,30 +614,29 @@ impl AppView {
                         .rounded_lg()
                         .cursor_pointer()
                         .hover(move |style| style.bg(hover))
-                        .child(div().text_sm().text_color(fg).child(ui_text(label)))
-                        .child(div().text_sm().text_color(muted).child(format!("{}  ›", label_of(current))))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.devices.expanded = Some(id.clone());
-                            this.devices.button_heard = None;
-                            if this.devices.button_listen.is_none() {
-                                this.devices.button_listen = Some(cx.focus_handle());
-                            }
-                            cx.notify();
-                        })),
+                        .child(div().text_sm().text_color(fg).child(label))
+                        .child(div().text_sm().text_color(muted).child(format!("{shown}  ›")))
+                        .on_click(cx.listener(move |this, _, _, cx| this.pick_button(n, gshift, offer.clone(), cx)))
+                        .into_any_element(),
                 );
             } else {
-                let binding = label_of(current);
-                card = card.child(
+                let binding = shown;
+                rows.push(
                     h_flex()
                         .justify_between()
                         .items_center()
                         .gap_4()
-                        .child(div().text_sm().text_color(fg).child(ui_text(label)))
-                        .child(div().text_sm().text_color(muted).child(binding)),
+                        .child(div().text_sm().text_color(fg).child(label))
+                        .child(div().text_sm().text_color(muted).child(binding))
+                        .into_any_element(),
                 );
             }
         }
-        if r.onboard_profiles_writable {
+        if let Some((path, map)) = map.filter(|_| !marked.is_empty()) {
+            card = card.child(self.render_button_map(path, &map, marked, gshift, cx));
+        }
+        card = card.children(rows);
+        if r.onboard_profiles_writable && !gshift {
             // The rescue shortcut fixes the mouse itself, not a saved game profile.
             let live_left = button_commands(running).into_iter().next().filter(|_| self.editing_profile().is_none());
             if let Some(note) = live_left.and_then(|c| left_click_note(c != "Left click")) {
@@ -553,7 +689,7 @@ impl AppView {
             }
         }
         let footer = if r.onboard_profiles_writable {
-            "Saved to the mouse's memory. Pick a button to give it a command, a shortcut or a media key.".to_string()
+            crate::i18n::t("Saved to the mouse's memory. Pick a button to give it a command, a shortcut or a media key.").to_string()
         } else {
             let fmt = r
                 .onboard_profile_format_id
@@ -565,30 +701,109 @@ impl AppView {
         };
         col = col.child(card).child(note(&footer));
         if self.devices.writing.is_some() {
-            col = col.child(note(self.progress_label("Saving…")));
+            col = col.child(note(crate::i18n::t(self.progress_label("Saving…"))));
         }
         col.into_any_element()
+    }
+
+    fn buttons_locked_by(&self) -> Option<String> {
+        if self.editing_profile().is_some() {
+            return None;
+        }
+        let key = self.devices.open.as_ref()?;
+        self.lent_to_game.get(key).cloned().or_else(|| {
+            let held = crate::profiles::restores().get(key).is_some_and(|p| p.controls.keys().any(|id| id.starts_with(BUTTON_ID)));
+            self.locked_game().filter(|_| held)
+        })
+    }
+
+    fn render_host_buttons(&self, r: &DeviceReadout, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let spec = self.button_macro_spec(r).filter(|spec| spec.takeover && r.mode.as_deref() == Some("Host"))?;
+        let (fg, muted) = (cx.theme().foreground, cx.theme().muted_foreground);
+        let hover = Hsla { a: 0.06, ..fg };
+        let rows: Vec<AnyElement> = (0..BUTTON_NAMES.len())
+            .filter_map(|n| Some((n, super::macro_panel::row_target(&spec, n)?)))
+            .map(|(n, target)| {
+                let shown = if self.has_takeover_macro(target) {
+                    self.macro_label(&spec, target)
+                } else {
+                    crate::i18n::t(BUTTON_DEFAULTS[n]).to_string()
+                };
+                let spec = spec.clone();
+                h_flex()
+                    .id(SharedString::from(format!("host-button-{n}")))
+                    .justify_between()
+                    .items_center()
+                    .gap_4()
+                    .px_2()
+                    .py_1p5()
+                    .rounded_lg()
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(hover))
+                    .child(div().text_sm().text_color(fg).child(name_of(n)))
+                    .child(div().text_sm().text_color(muted).child(format!("{shown}  ›")))
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_macro(spec.clone(), target, BUTTON_NAMES[n].to_string(), cx)))
+                    .into_any_element()
+            })
+            .collect();
+        (!rows.is_empty()).then(|| {
+            let about = crate::i18n::lookup(&spec.note).map(str::to_string).unwrap_or_else(|| spec.note.clone());
+            super::widgets::panel(cx)
+                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::t("Macros")))
+                .children(rows)
+                .child(div().text_xs().text_color(muted).child(about))
+                .into_any_element()
+        })
     }
 
     /// The picker for the Logitech button whose row was clicked, over the whole
     /// device page; none while no button is picked. Choosing closes it.
     pub(super) fn render_button_modal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let id = self.devices.expanded.clone()?;
-        let n: usize = id.strip_prefix(BUTTON_ID)?.parse().ok()?;
+        let id = self.devices.expanded.clone().filter(|_| self.buttons_locked_by().is_none())?;
+        let (gshift, n) = match id.strip_prefix(GSHIFT_ID) {
+            // Game profiles save the standard layer only, so a G-Shift picker
+            // left open from the device page must not edit one.
+            Some(_) if self.editing_profile().is_some() => return None,
+            Some(n) => (true, n.parse::<usize>().ok()?),
+            None => (false, id.strip_prefix(BUTTON_ID)?.parse::<usize>().ok()?),
+        };
         let read = self.onboard()?;
-        let current = self.shown_button_commands(read.profiles.iter().find(|p| p.is_current)?).get(n)?.clone();
+        let running = read.profiles.iter().find(|p| p.is_current)?;
+        let current = if gshift { layer_commands(&running.g_shift_assignments) } else { self.shown_button_commands(running) }
+            .get(n)?
+            .clone();
+        let now = match &self.macros.offer {
+            Some((spec, target, _)) if current == "Macro" || spec.takeover && self.has_takeover_macro(*target) => self.macro_label(spec, *target),
+            _ => command_label(read, &current),
+        };
         let (fg, muted, border) = (cx.theme().foreground, cx.theme().muted_foreground, cx.theme().border);
         let close = |this: &mut Self, cx: &mut Context<Self>| {
             this.devices.expanded = None;
             this.devices.button_heard = None;
+            this.macros.tab = false;
             cx.notify();
         };
+        let tabs = self.macros.offer.clone().map(|(spec, target, _)| {
+            let on_macro = self.macros.tab;
+            segmented(cx)
+                .child(self.chip("button-tab-actions".into(), "Actions".into(), !on_macro, cx, |this, cx| {
+                    this.macros.tab = false;
+                    cx.notify();
+                }))
+                .child(self.chip("button-tab-macro".into(), "Macro".into(), on_macro, cx, move |this, cx| {
+                    if !this.macros.tab {
+                        this.start_macro(&spec, target, cx);
+                        this.macros.tab = true;
+                    }
+                    cx.notify();
+                }))
+        });
         let panel = div()
             .id("button-modal")
             .w(px(640.))
             .max_w_full()
             .max_h(relative(0.88))
-            .flex()
+            .min_w_0().flex()
             .flex_col()
             .gap_4()
             .p_5()
@@ -606,11 +821,12 @@ impl AppView {
                             .flex()
                             .flex_col()
                             .gap_0p5()
-                            .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(ui_text(name_of(n))))
-                            .child(div().text_xs().text_color(muted).child(crate::ui_format!("Now: {}", "Сейчас: {}", crate::i18n::tr(&command_label(read, &current))))),
+                            .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(if gshift { crate::i18n::tf("{name} (G-Shift)", &[("name", &name_of(n))]) } else { name_of(n) }))
+                            .child(div().text_xs().text_color(muted).child(crate::i18n::tf("Now: {now}", &[("now", &now)]))),
                     )
-                    .child(Button::new("button-modal-close").compact().label(crate::i18n::text("Close")).on_click(cx.listener(move |this, _, _, cx| close(this, cx)))),
+                    .child(Button::new("button-modal-close").compact().label(crate::i18n::t("Close")).on_click(cx.listener(move |this, _, _, cx| close(this, cx)))),
             )
+            .children(tabs)
             // Only the commands scroll; the name and Close stay in view.
             .child(
                 div()
@@ -618,7 +834,10 @@ impl AppView {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .child(self.render_button_commands(&id, &current, BUTTON_DEFAULTS.get(n).copied(), read, cx)),
+                    .child(match self.macros.offer.clone().filter(|_| self.macros.tab) {
+                        Some((spec, target, _)) => div().pl_2().pb_2().child(self.render_macro_tab(&spec, target, cx)).into_any_element(),
+                        None => self.render_button_commands(&id, &current, if gshift { Some("Disabled") } else { BUTTON_DEFAULTS.get(n).copied() }, read, cx),
+                    }),
             );
         Some(
             div()
@@ -649,18 +868,18 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (fg, muted, accent) = (cx.theme().foreground, cx.theme().muted_foreground, cx.theme().primary);
-        let mut panel = div().flex().flex_col().gap_3().pl_2().pb_2();
+        let mut panel = div().w_full().min_w_0().flex().flex_col().gap_3().px_1().pb_2();
         if let Some(handle) = self.devices.button_listen.clone() {
             let heard = self.devices.button_heard.as_ref().filter(|(at, _)| at == id).map(|(_, text)| text.clone());
             let shown = heard
                 .as_deref()
-                .map(|h| h.trim_start_matches("Keyboard: ").to_string())
-                .unwrap_or_else(|| "Record a key or shortcut: click, then press it".to_string());
-            let (focus, at) = (handle.clone(), id.to_string());
+                .map(shortcut_label)
+                .unwrap_or_else(|| crate::i18n::t("Record a key or shortcut: click, then press it").to_string());
+            let (focus, at, alone_at) = (handle.clone(), id.to_string(), id.to_string());
             let boxed = div()
                 .id(SharedString::from(format!("listen-{id}")))
                 .track_focus(&handle)
-                .flex_1()
+                .min_w_0().w_full()
                 .px_3()
                 .py_1()
                 .rounded_md()
@@ -678,6 +897,16 @@ impl AppView {
                     if let Some(text) = recorded(&event.keystroke) {
                         this.devices.button_heard = Some((at.clone(), text));
                         cx.notify();
+                    } else if !is_modifier_key(&event.keystroke.key) {
+                        this.devices.button_heard = None;
+                        cx.notify();
+                    }
+                }))
+                .on_modifiers_changed(cx.listener(move |this, event: &gpui_kit::ModifiersChangedEvent, _, cx| {
+                    let before = std::mem::replace(&mut this.devices.button_mods, event.modifiers);
+                    if let Some(text) = super::receiver_panel::modifiers_alone(event.modifiers, before) {
+                        this.devices.button_heard = Some((alone_at.clone(), text));
+                        cx.notify();
                     }
                 }));
             let cid = id.to_string();
@@ -691,7 +920,8 @@ impl AppView {
                         this.set_control(cid.clone(), serde_json::json!(text), cx);
                     }
                 }));
-            let mut row = h_flex().gap_2().items_center().child(boxed).child(assign);
+            panel = panel.child(boxed);
+            let mut row = h_flex().w_full().gap_2().flex_wrap().items_center().child(assign);
             if let Some(default) = default.filter(|d| *d != current) {
                 let cid = id.to_string();
                 row = row.child(Button::new(SharedString::from(format!("reset-{id}"))).compact().label(crate::i18n::text("Reset")).on_click(
@@ -706,11 +936,11 @@ impl AppView {
         for section in &read.commands {
             let mut chips = segmented(cx);
             for option in &section.options {
-                let (cid, sent) = (id.to_string(), option.value.clone());
+                let (cid, (sent, label)) = (id.to_string(), local_command(option));
                 chips = chips.child(self.chip(
                     format!("{id}-{}", option.label),
-                    option.label.clone(),
-                    option.value.as_str() == Some(current),
+                    label,
+                    sent.as_str() == Some(current),
                     cx,
                     move |this, cx| {
                         this.devices.expanded = None;
@@ -879,9 +1109,9 @@ impl AppView {
                                             this.ask_before_onboard(
                                                 "enable",
                                                 serde_json::json!({ "sector": sector, "enabled": !enabled }),
-                                                if enabled { "Turn this profile off?" } else { "Turn this profile on?" },
-                                                "This rewrites the mouse's profile list in its flash memory.",
-                                                if enabled { "Turn off" } else { "Turn on" },
+                                                crate::i18n::t(if enabled { "Turn this profile off?" } else { "Turn this profile on?" }),
+                                                crate::i18n::t("This rewrites the mouse's profile list in its flash memory."),
+                                                crate::i18n::t(if enabled { "Turn off" } else { "Turn on" }),
                                                 cx,
                                             )
                                         })),
@@ -948,9 +1178,9 @@ impl AppView {
                                     this.ask_before_onboard(
                                         "factory",
                                         serde_json::Value::Null,
-                                        "Restore the factory profiles?",
-                                        "Every stored profile is erased: DPI stages, polling rates, buttons, lighting and names. Logitech's defaults are written back with profile 1 running. This can't be undone.",
-                                        "Restore",
+                                        crate::i18n::t("Restore the factory profiles?"),
+                                        crate::i18n::t("Every stored profile is erased: DPI stages, polling rates, buttons, lighting and names. Logitech's defaults are written back with profile 1 running. This can't be undone."),
+                                        crate::i18n::t("Restore"),
                                         cx,
                                     )
                                 })),
@@ -1020,7 +1250,12 @@ impl AppView {
             col = col.child(self.motion.row(div().text_xs().text_color(cx.theme().primary).child(ui_text(note))));
         }
         if let Some(sections) = sections {
-            let macros = r.tabs.macros.as_ref().filter(|_| tab == DeviceTab::Buttons);
+            let game_macros = self
+                .editing_profile()
+                .and(r.tabs.macros.as_ref())
+                .and_then(super::macro_panel::for_game_profile);
+            let macros = if self.editing_profile().is_some() { game_macros.as_ref() } else { r.tabs.macros.as_ref() }
+                .filter(|m| tab == DeviceTab::Buttons && (m.event_editor || (super::macro_panel::usable(m) && !m.inline)));
             if sections.is_empty() && !stored_buttons && magnetic.is_none() && macros.is_none() {
                 return placeholder(if tab == DeviceTab::Buttons {
                     "No reconfigurable buttons are exposed by this device's driver."
@@ -1045,18 +1280,25 @@ impl AppView {
                 }
                 let mut card = panel(cx)
                     .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(ui_text(section.title.clone())));
+                let button_macros = self.button_macro_spec(r);
                 for (i, control) in section.controls.iter().enumerate() {
                     if i > 0 {
                         card = card.child(divider(cx));
                     }
-                    card = card.child(self.render_control(control, cx));
+                    let target = control
+                        .id
+                        .strip_prefix("logi.remap.")
+                        .and_then(|cid| cid.parse::<i64>().ok())
+                        .zip(button_macros.as_ref())
+                        .and_then(|(cid, spec)| super::macro_panel::control_target(spec, cid).map(|t| (spec.clone(), t, control.label.clone())));
+                    card = card.child(self.render_control_with(control, target, cx));
                 }
                 col = col.child(self.motion.row(card));
             }
             if let Some(macros) = macros {
                 col = col.child(self.motion.row(self.render_macros(macros, cx)));
             }
-        } else if let Some(spec) = r.tabs.lighting.clone() {
+        } else if let Some(spec) = self.light_spec(r) {
             let e = &self.devices.staged.light;
             let mode = e.mode.clone().or_else(|| spec.mode.clone());
             let in_mode = |list: &[String]| mode.as_ref().is_some_and(|m| list.contains(m));
@@ -1072,6 +1314,24 @@ impl AppView {
                     .bg(surface)
                     .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(ui_text(title.to_string())))
             };
+            // Several zones: pick one, or "All zones" to give them the same effect.
+            // Game profiles store one lighting, so they keep to the first zone.
+            if r.tabs.lighting_zones.len() > 1 && self.editing_profile().is_none() {
+                let current = self.devices.light_zone.clone();
+                let mut zones = segmented(cx);
+                let names = r.tabs.lighting_zones.iter().filter_map(|l| l.zone.clone());
+                for (i, name) in names.map(|n| (n.clone(), n)).chain([(ALL_ZONES.to_string(), "All zones".to_string())]).enumerate() {
+                    let (value, label) = name;
+                    let selected = current.as_deref() == Some(value.as_str()) || (current.is_none() && i == 0);
+                    zones = zones.child(self.chip(format!("light-zone-{value}"), label, selected, cx, move |this, cx| {
+                        this.devices.light_zone = Some(value.clone());
+                        // A staged edit belongs to the zone it was made on.
+                        this.devices.staged.light = LightEdit::default();
+                        cx.notify();
+                    }));
+                }
+                col = col.child(self.motion.row(card("Zone").child(zones)));
+            }
             if spec.write_only {
                 col = col.child(self.motion.row(div().text_xs().text_color(muted).child(crate::i18n::text("Lighting is write-only on this device. The current effect is cached from the last change and may not reflect the hardware state."))));
             }
@@ -1164,5 +1424,15 @@ mod tests {
         assert_eq!(heard("f20").as_deref(), Some("Keyboard: F20"));
         assert_eq!(heard("f12").as_deref(), Some("Keyboard: F12"));
         assert_eq!(heard("f25"), None);
+    }
+
+    #[test]
+    fn a_key_that_cannot_be_stored_clears_the_box_but_a_modifier_does_not() {
+        let heard = |text: &str| super::recorded(&Keystroke::parse(text).unwrap());
+        assert_eq!(heard("ctrl-f25"), None);
+        assert!(!super::is_modifier_key("f25"));
+        for key in ["shift", "control", "alt", "platform", "function"] {
+            assert!(super::is_modifier_key(key));
+        }
     }
 }

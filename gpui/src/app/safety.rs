@@ -38,6 +38,15 @@ pub(super) enum Queued {
 }
 
 impl Queued {
+    pub(super) fn rekey(&mut self, from: &str, to: &str) {
+        let key = match self {
+            Queued::Setting { key, .. } | Queued::Control { key, .. } | Queued::Apply { key } => key,
+        };
+        if key == from {
+            *key = to.to_string();
+        }
+    }
+
     pub(super) fn is_rescue(&self) -> bool {
         matches!(self, Queued::Control { rescue: true, .. })
     }
@@ -53,6 +62,7 @@ impl Queued {
 
 pub(super) enum Pending {
     Control { key: String, id: String, value: Value },
+    KeyboardKey { key: String, layer: u8, row: u8, col: u8, code: u32 },
     Onboard { key: String, action: &'static str, value: Value },
     ClearProfile { game: String, device: String },
     RemoveGame(String),
@@ -66,7 +76,18 @@ impl AppView {
 
     /// Writes the oldest waiting edit, once the device is free.
     pub(super) fn next_write(&mut self, cx: &mut Context<Self>) {
-        if self.devices.writing.is_some() || self.devices.queued.is_empty() {
+        if self.devices.writing.is_some() {
+            return;
+        }
+        if self.devices.queued.is_empty() {
+            let d = &mut self.devices;
+            let mut sync = false;
+            for (key, round) in d.sync_on_free.drain() {
+                sync |= d.write_rounds.get(&key) == Some(&round) && d.sync_after_read.remove(&key);
+            }
+            if sync {
+                self.sync_running_profiles(cx);
+            }
             return;
         }
         let edit = self.devices.queued.remove(0);
@@ -99,7 +120,12 @@ impl AppView {
         if !self.devices.queued.is_empty() {
             return;
         }
-        self.show_toast(crate::ui_format!("{what} saved to your mouse.", "Изменения сохранены в мыши: {what}.", what = crate::i18n::tr(&what.to_string())), false, cx);
+        let message = if self.devices.tiles.get(self.devices.selected).is_some_and(|t| t.keyboard) {
+            crate::ui_format!("{what} updated.", "Обновлено: {what}.", what = crate::i18n::tr(what))
+        } else {
+            crate::ui_format!("{what} saved to your mouse.", "Изменения сохранены в мыши: {what}.", what = crate::i18n::tr(what))
+        };
+        self.show_toast(message, false, cx);
         if self.settings.save_sound {
             crate::audio::play(crate::audio::Chime::Success);
         }
@@ -110,6 +136,9 @@ impl AppView {
         // A whole curve is written under an id no single control has.
         if id.starts_with("mag.") {
             return "Button setting".to_string();
+        }
+        if id == "keychron.kb.curve" {
+            return "Response curve".to_string();
         }
         if id.ends_with(".curve") {
             return "Sensitivity curve".to_string();
@@ -173,7 +202,7 @@ impl AppView {
     }
 
     /// Drops a device's cached sliders so they are rebuilt from its values.
-    fn reset_sliders(&mut self, key: &str) {
+    pub(super) fn reset_sliders(&mut self, key: &str) {
         let prefix = format!("{key}/");
         self.control_sliders.retain(|id, _| !id.starts_with(&prefix));
         self.slider_live.retain(|id, _| !id.starts_with(&prefix));
@@ -200,7 +229,13 @@ impl AppView {
             cx.background_executor().timer(SETTLE).await;
             // A newer write reads back for itself; an unfinished one will too.
             let service = view.update(cx, |v: &mut Self, cx| {
-                if v.devices.write_rounds.get(&key) != Some(&round) || v.devices.writing.is_some() || !v.devices.queued.is_empty() {
+                if v.devices.write_rounds.get(&key) != Some(&round) {
+                    return None;
+                }
+                if v.devices.writing.is_some() || !v.devices.queued.is_empty() {
+                    if v.devices.sync_after_read.contains(&key) {
+                        v.devices.sync_on_free.insert(key.clone(), round);
+                    }
                     return None;
                 }
                 v.devices.writing = Some(CHECKING.into());
@@ -267,6 +302,11 @@ impl AppView {
         if old.tabs.lighting.as_ref().is_some_and(|l| l.write_only) {
             new.tabs.lighting = old.tabs.lighting.clone();
         }
+        for l in new.tabs.lighting_zones.iter_mut().filter(|l| l.write_only) {
+            if let Some(o) = old.tabs.lighting_zones.iter().find(|o| o.zone == l.zone) {
+                *l = o.clone();
+            }
+        }
         // Write-only drivers (e.g. SteelSeries Prime Mini Wireless, issue #77)
         // return hard-coded fallback defaults on a fresh status read; preserve
         // all previously known settings rather than snapping back to defaults.
@@ -292,6 +332,11 @@ impl AppView {
             let text = crate::ui_format!("The device reports a different value for {}. The page shows what it has.", "Устройство вернуло другое значение для параметра «{}». Показаны данные устройства.", differs.join(", "));
             crate::logging::log(&format!("[device] read back differs: {}", differs.join(", ")));
             self.write_failed_text(key, text, cx);
+        }
+        let shown = matches!(self.devices.tab, DeviceTab::Profiles | DeviceTab::Buttons | DeviceTab::Performance);
+        let open = self.devices.open.is_some() || self.editing_profile().is_some();
+        if shown && open && self.selected_key().as_deref() == Some(key) && self.devices.onboard.is_none() && self.host_readout(key).is_some_and(|r| r.onboard_profiles) {
+            self.load_onboard_profiles(cx);
         }
         self.refresh_presence(cx);
     }
@@ -338,6 +383,18 @@ impl AppView {
             detail: detail.into(),
             proceed,
             then: Some(Pending::Onboard { key: tile.key.clone(), action, value }),
+            motion: transient::SurfaceMotion::enter(std::time::Instant::now(), cx.reduce_motion()),
+        });
+        cx.notify();
+    }
+
+    pub(super) fn ask_before_key(&mut self, layer: u8, row: u8, col: u8, code: u32, warnings: Vec<String>, cx: &mut Context<Self>) {
+        let Some(key) = self.devices.open.clone() else { return };
+        self.confirm = Some(Confirm {
+            title: "Change this key?".into(),
+            detail: warnings.iter().map(|w| crate::i18n::tr(w)).collect::<Vec<_>>().join(" "),
+            proceed: "Change key",
+            then: Some(Pending::KeyboardKey { key, layer, row, col, code }),
             motion: transient::SurfaceMotion::enter(std::time::Instant::now(), cx.reduce_motion()),
         });
         cx.notify();
@@ -394,9 +451,13 @@ impl AppView {
                 }
             }
             Pending::RemoveGame(game) => self.remove_custom_game(&game, cx),
+            Pending::KeyboardKey { key, layer, row, col, code } => {
+                self.confirm_keyboard_key(&key, layer, row, col, code, cx);
+            }
             Pending::ClearProfile { game, device } => {
                 self.profiles.clear(&game, &device);
                 self.profiles.save();
+                self.sync_running_profiles(cx);
             }
         }
     }

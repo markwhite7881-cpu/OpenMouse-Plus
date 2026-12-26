@@ -21,10 +21,13 @@
 // trip is all a write costs.
 
 import { invoke } from "@tauri-apps/api/core";
+import { nearestX11Dpi } from "../../../node_modules/@openmouse/protocol/dist/compx/x11-dpi.js";
 import type { MouseLighting, MouseStatus } from "@openmouse/protocol/drivers/mouse-types";
-import { candidatesForDevice } from "./brands";
-import { TauriHidDevice, type HidInterfaceInfo } from "./tauri-hid-device";
+import { candidatesForDevice, createCandidateClient, dropRetainedClients, isTransportDisconnectError, type SupportedClient } from "./brands";
+import { readsX11Configuration } from "./scan";
+import type { HidInterfaceInfo } from "./tauri-hid-device";
 import { isQueuedNotProcessedError, withHidOpenLockRetrying } from "./hid-open-lock";
+import { forgetRazerWrite, razerSessionScope, rememberRazerWrite } from "../razer-session";
 
 /**
  * What this device accepts for the controls whose valid values are set by the
@@ -85,7 +88,7 @@ export function deviceCapabilities(info: HidInterfaceInfo): DeviceCapabilities {
   // class, so a getter that throws must read as "capability not offered"
   // rather than take the whole device page down with it.
   try {
-    const client = candidate.create(new TauriHidDevice(info)) as unknown as {
+    const client = createCandidateClient(info, candidate) as unknown as {
       getSleepOptions?: () => readonly number[];
       getLowPowerOptions?: () => readonly number[];
       getDebounceMaxMs?: () => number;
@@ -198,6 +201,7 @@ export interface WritableClient {
   setWheelAcceleration?(enabled: boolean): Promise<unknown>;
   setAngleTuning?(value: number): Promise<unknown>;
   setLighting?(lighting: MouseLighting): Promise<unknown>;
+  readStatus?(): Promise<MouseStatus>;
   // ── brand-specific setters (each only exists on that brand's driver) ──
   // Endgame Gear (egg-op1)
   setSlamclickFilter?(enabled: boolean): Promise<unknown>;
@@ -206,7 +210,7 @@ export interface WritableClient {
   setCpiLevels?(levels: number): Promise<unknown>;
   setCpiStage?(level: number, x: number, y: number): Promise<unknown>;
   setMulticlickFilter?(button: number, value: number): Promise<unknown>;
-  setButtonMapping?(button: number, action: string): Promise<unknown>;
+  setButtonMapping?(button: number, action: string, layer?: number): Promise<unknown>;
   setToggleControl?(control: string, label: string): Promise<unknown>;
   setCustomPollingDivider?(divider: number): Promise<unknown>;
   setGlassMode?(enabled: boolean): Promise<unknown>;
@@ -241,6 +245,8 @@ export type SensorMode = NonNullable<MouseStatus["sensorMode"]>;
 export type UsbSpeed = NonNullable<MouseStatus["usbSpeed"]>;
 export type PrimaryButton = NonNullable<MouseStatus["primaryButton"]>;
 
+type WriteAction<T> = (client: WritableClient, beginConfirmation: () => void) => Promise<T>;
+
 /**
  * Opens each candidate driver for `info` in turn and runs `action` against
  * the first whose `open()` and the action both succeed within their own
@@ -255,7 +261,7 @@ export type PrimaryButton = NonNullable<MouseStatus["primaryButton"]>;
 async function withClient<T>(
   info: HidInterfaceInfo,
   label: string,
-  action: (client: WritableClient) => Promise<T>,
+  action: WriteAction<T>,
 ): Promise<T> {
   // `Retrying`, not plain `withHidOpenLock`: this is the click-path writer for
   // every brand the Logitech-specific path doesn't cover (it is where the
@@ -267,10 +273,17 @@ async function withClient<T>(
   return withHidOpenLockRetrying(info.key, () => withClientLocked(info, label, action));
 }
 
+// A setter completed, so a failed confirmation must not trigger another write.
+class LightingConfirmationError extends Error {
+  constructor() {
+    super("The command completed, but the saved lighting could not be confirmed. Reconnect and check the displayed mode before retrying.");
+  }
+}
+
 async function withClientLocked<T>(
   info: HidInterfaceInfo,
   label: string,
-  action: (client: WritableClient) => Promise<T>,
+  action: WriteAction<T>,
 ): Promise<T> {
   const attempts: string[] = [];
   const candidates = candidatesForDevice(info);
@@ -278,8 +291,7 @@ async function withClientLocked<T>(
     throw new Error(`This device's driver doesn't support ${label}.`);
   }
   for (const candidate of candidates) {
-    const device = new TauriHidDevice(info, candidate.preferredCollection);
-    const client = candidate.create(device) as unknown as WritableClient | null;
+    const client = createCandidateClient(info, candidate) as unknown as WritableClient | null;
     if (!client) continue;
     const name = client.constructor.name || candidate.brand;
     let message = "";
@@ -288,6 +300,9 @@ async function withClientLocked<T>(
     // that says "queued, not processed" can arrive while the status walk's
     // last request is still being processed on the mouse.
     for (let attempt = 0; attempt < DEVICE_BUSY_RETRIES; attempt += 1) {
+      let confirming = false;
+      let expired = false;
+      let pendingAction: Promise<T> | undefined;
       try {
         await withTimeout(client.open(), OPEN_TIMEOUT_MS, `${name}.open()`);
         if (typeof (client as { resolveDeviceIndex?: () => Promise<void> }).resolveDeviceIndex === "function") {
@@ -297,7 +312,12 @@ async function withClientLocked<T>(
             `${name}.resolveDeviceIndex()`,
           );
         }
-        const result = await withTimeout(action(client), ACTION_TIMEOUT_MS, `${name}.${label}`);
+        pendingAction = action(client, () => {
+          // An expired setter must not start a new read after losing its lock.
+          if (expired) throw new LightingConfirmationError();
+          confirming = true;
+        });
+        const result = await withTimeout(pendingAction, ACTION_TIMEOUT_MS, `${name}.${label}`);
         await client.close().catch(() => undefined);
         if (attempt > 0) {
           void invoke("log_line", {
@@ -306,9 +326,18 @@ async function withClientLocked<T>(
         }
         return result;
       } catch (error) {
+        expired = true;
+        // Racing the deadline does not cancel the protocol's readStatus walk.
+        // Drain it under the same lock before closing or allowing another walk.
+        if (confirming) await pendingAction?.catch(() => undefined);
         await client.close().catch(() => undefined);
+        if (error instanceof LightingConfirmationError) throw error;
+        if (confirming) throw new LightingConfirmationError();
         message = error instanceof Error ? error.message : String(error);
-        if (!isQueuedNotProcessedError(message)) break;
+        if (!isQueuedNotProcessedError(message)) {
+          if (isTransportDisconnectError(message)) dropRetainedClients(info.key);
+          break;
+        }
         if (attempt < DEVICE_BUSY_RETRIES - 1) {
           await delay(DEVICE_BUSY_RETRY_DELAY_MS);
         }
@@ -350,6 +379,111 @@ export const setGamingSurfaceMode = (info: HidInterfaceInfo, mode: GamingSurface
     return (await client.setGamingSurfaceMode(mode)) as GamingSurfaceMode;
   });
 
+type X11Driver = {
+  editX11?: (apply: (state: X11DpiState) => Promise<void>) => Promise<void>;
+  writeX11Dpi?: () => Promise<void>;
+  lastStatus?: Record<string, unknown> | null;
+};
+
+interface X11DpiState {
+  stages?: number[];
+  activeStage?: number;
+  angleSnap?: boolean;
+  rippleControl?: boolean;
+  motionSync?: boolean;
+  enabledMask?: number;
+  base?: Uint8Array;
+}
+
+/** The DPI-report edits one batched X11 write can carry (see below). */
+export interface X11DpiEdits {
+  /** Per-stage DPI values, keyed by the UI's 0-based stage index. */
+  stageValues?: Record<number, number>;
+  /** 0-based UI index of the stage to activate. */
+  activeStage?: number;
+  angleSnap?: boolean;
+  rippleControl?: boolean;
+  motionSync?: boolean;
+}
+
+/**
+ * Applies several DPI-report edits inside ONE of the X11 driver's own
+ * exclusive edits: one live read, one confirmed write, one receiver-gap
+ * wait - instead of one read+write per field. A profile apply (or restore)
+ * that touches e.g. stages + active stage + snapping otherwise pays that
+ * full cost several times back-to-back, which visibly stalls the input
+ * stream on the receiver. Everything (stage snapping to the sensor's own
+ * table, enabled-stage mapping, ACK confirmation, rollback on failure)
+ * stays inside the driver, exactly as the single-field setters do it;
+ * motion sync's 0x10 bit is flipped on a copy of the base (the driver's own
+ * report builder preserves that nibble, and setMotionSync handles it
+ * natively upstream, but a batched edit must still be able to carry it).
+ *
+ * Resolves to the applied edits (stage values snapped to what the sensor
+ * stores), or null when `info` is not a confirmed X11 - the caller then
+ * falls back to the ordinary per-control writes.
+ */
+export function applyX11DpiEdits(info: HidInterfaceInfo, edits: X11DpiEdits): Promise<X11DpiEdits | null> {
+  return withClient(info, "applyX11DpiEdits", async (client) => {
+    if (!readsX11Configuration(info, client as unknown as SupportedClient)) return null;
+    const x11 = client as unknown as X11Driver;
+    if (typeof x11.editX11 !== "function" || typeof x11.writeX11Dpi !== "function") return null;
+    const writeX11Dpi = x11.writeX11Dpi;
+    const applied: X11DpiEdits = {};
+    await x11.editX11(async (state) => {
+      if (!state.base || !Array.isArray(state.stages) || typeof state.activeStage !== "number" || typeof state.enabledMask !== "number") {
+        throw new Error("The mouse did not return its DPI table.");
+      }
+      const base = Uint8Array.from(state.base);
+      if (edits.stageValues) {
+        // UI stage indices count only enabled stages; the driver stores the
+        // full hardware table, so map through the enabled mask.
+        const hardware = state.stages.map((_, i) => i).filter((i) => (state.enabledMask! >> i) & 1);
+        applied.stageValues = {};
+        for (const [index, value] of Object.entries(edits.stageValues)) {
+          const hw = hardware[Number(index)];
+          if (hw === undefined) throw new Error(`This mouse has no DPI stage ${Number(index) + 1}.`);
+          const snapped = nearestX11Dpi(value);
+          state.stages[hw] = snapped;
+          applied.stageValues[Number(index)] = snapped;
+        }
+      }
+      if (edits.activeStage !== undefined) {
+        const hardware = state.stages.map((_, i) => i).filter((i) => (state.enabledMask! >> i) & 1);
+        const hw = hardware[edits.activeStage];
+        if (hw === undefined) throw new Error(`This mouse has no DPI stage ${edits.activeStage + 1}.`);
+        state.activeStage = hw + 1;
+        applied.activeStage = edits.activeStage;
+      }
+      if (edits.angleSnap !== undefined) { state.angleSnap = edits.angleSnap; applied.angleSnap = edits.angleSnap; }
+      if (edits.rippleControl !== undefined) { state.rippleControl = edits.rippleControl; applied.rippleControl = edits.rippleControl; }
+      if (edits.motionSync !== undefined) {
+        // The report builder takes motionSync from state (config.motionSync)
+        // and rewrites byte 4's 0x10 bit from it, so flipping the base alone
+        // would be overwritten. Set both: state for the builder, base copy
+        // for the rollback-preserving state.base the driver keeps.
+        state.motionSync = edits.motionSync;
+        if (edits.motionSync) base[4] |= 0x10;
+        else base[4] &= ~0x10;
+        applied.motionSync = edits.motionSync;
+      }
+      state.base = base;
+      await writeX11Dpi.call(client);
+      if (x11.lastStatus) {
+        x11.lastStatus = {
+          ...x11.lastStatus,
+          ...(applied.stageValues ? { dpiStages: state.stages.filter((_, i) => (state.enabledMask! >> i) & 1) } : {}),
+          ...(applied.activeStage !== undefined ? { activeDpiStage: applied.activeStage } : {}),
+          ...(applied.angleSnap !== undefined ? { angleSnapping: applied.angleSnap } : {}),
+          ...(applied.rippleControl !== undefined ? { rippleControl: applied.rippleControl } : {}),
+          ...(applied.motionSync !== undefined ? { motionSync: applied.motionSync } : {}),
+        };
+      }
+    });
+    return applied;
+  });
+}
+
 export const setMotionSync = (info: HidInterfaceInfo, enabled: boolean): Promise<boolean> =>
   withClient(info, "setMotionSync", async (client) => {
     if (!client.setMotionSync) throw new Error("setMotionSync not supported");
@@ -388,9 +522,17 @@ export const setPerformanceMode = (info: HidInterfaceInfo, enabled: boolean): Pr
   });
 
 export const setLighting = (info: HidInterfaceInfo, lighting: MouseLighting): Promise<MouseLighting> =>
-  withClient(info, "setLighting", async (client) => {
+  withClient(info, "setLighting", async (client, beginConfirmation) => {
     if (!client.setLighting) throw new Error("setLighting not supported");
-    return (await client.setLighting(lighting)) as MouseLighting;
+    const result = await client.setLighting(lighting);
+    if (result !== undefined || client.constructor.name !== "GloriousSinowealthHidClient")
+      return result as MouseLighting;
+    beginConfirmation();
+    const status = await client.readStatus?.();
+    const confirmed = status?.lighting;
+    if (!status?.ui?.valuesVerified || !confirmed || confirmed.mode !== lighting.mode)
+      throw new LightingConfirmationError();
+    return confirmed;
   });
 
 export const setHyperMode = (info: HidInterfaceInfo, enabled: boolean): Promise<boolean> =>
@@ -503,11 +645,44 @@ export const setMulticlickFilter = (info: HidInterfaceInfo, button: string | num
     return client.setMulticlickFilter(button as never, value);
   });
 
-export const setButtonMapping = (info: HidInterfaceInfo, button: string | number, action: string): Promise<unknown> =>
-  withClient(info, "setButtonMapping", async (client) => {
+export const setButtonMapping = async (
+  info: HidInterfaceInfo,
+  button: string | number,
+  action: string,
+  layer?: number,
+): Promise<unknown> => {
+  const scope = razerSessionScope(info.key, info.connectionToken);
+  const control = String(button);
+  const result = await withClient(info, "setButtonMapping", async (client) => {
     if (!client.setButtonMapping) throw new Error("setButtonMapping not supported");
-    return client.setButtonMapping(button as never, action);
+    if (layer === 1) forgetRazerWrite(scope, control);
+    return layer === undefined
+      ? client.setButtonMapping(button as never, action)
+      : (client.setButtonMapping as any)(button, action, layer);
   });
+  // The Hypershift layer cannot be read back on models like the Viper Mini, so
+  // keep a session-scoped memory of confirmed writes.
+  if (layer === 1) rememberRazerWrite(scope, control, action);
+  return result;
+};
+
+export const setKeyboardMapping = async (
+  info: HidInterfaceInfo,
+  control: string,
+  key: { mods: number; usage: number },
+  layer?: number,
+): Promise<string> => {
+  const scope = razerSessionScope(info.key, info.connectionToken);
+  const label = await withClient(info, "setKeyboardMapping", async (client) => {
+    if (!(client as any).setKeyboardMapping) throw new Error("setKeyboardMapping not supported");
+    if (layer === 1) forgetRazerWrite(scope, control);
+    return layer === undefined
+      ? (client as any).setKeyboardMapping(control, key)
+      : (client as any).setKeyboardMapping(control, key, layer);
+  });
+  if (layer === 1 && label) rememberRazerWrite(scope, control, label);
+  return label;
+};
 
 /**
  * Scroll-up / scroll-down / sensitivity-button toggles - Razer gives them

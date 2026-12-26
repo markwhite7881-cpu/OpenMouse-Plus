@@ -5,11 +5,14 @@ use super::*;
 use crate::hid::DpiBounds;
 use crate::turnscale::{distance, match_dpi, yaw};
 use crate::turnscale_import::Calibration;
+use crate::turnscale_check::CheckMode;
 use gpui_kit::component::input::{Input, InputEvent};
 use std::sync::Arc;
 
 mod background;
 mod learning;
+mod verification;
+pub(super) use verification::Verification;
 pub(super) use background::BackgroundMatch;
 pub(super) use learning::MatchPage;
 
@@ -225,7 +228,7 @@ mod tests {
     }
 }
 
-fn changes_dpi_stages(profile: &crate::profiles::GameProfile) -> bool {
+pub(super) fn changes_dpi_stages(profile: &crate::profiles::GameProfile) -> bool {
     profile.controls.keys().any(|id| {
         matches!(id.as_str(), "perf.dpiStage" | "perf.stageCount")
             || [
@@ -277,6 +280,13 @@ fn eligibility<'a>(
 }
 
 impl AppView {
+    fn unambiguous_mouse(&self, key: &str) -> bool {
+        let base = key.split_once('#').map_or(key, |(base, _)| base);
+        !self.devices.tiles.iter().any(|t| !t.keyboard && t.key != key
+            && crate::active_mouse::key_matches_active(&t.key, base)
+            && matches!(t.status, TileStatus::Connected(_)))
+    }
+
     fn reference_dpi(
         &self,
         id: &str,
@@ -442,7 +452,7 @@ impl AppView {
         let Some(result) = editor.preview(limits, cx) else {
             return;
         };
-        self.store_match(&target, result, None, None, cx);
+        self.store_match(&target, result, None, None, CheckMode::Requested, cx);
     }
 
     fn store_match(
@@ -451,6 +461,7 @@ impl AppView {
         result: Match,
         gain: Option<f64>,
         steam_sensitivity: Option<f64>,
+        check_mode: CheckMode,
         cx: &mut Context<Self>,
     ) {
         let (game, device) = target;
@@ -465,7 +476,11 @@ impl AppView {
             return;
         }
         let x = result.dpi;
-        let updated = result.profile(profile.unwrap_or_default(), readout, self.devices.unlinked_axes, gain);
+        let old = profile.unwrap_or_default();
+        let mut updated = result.profile(old.clone(), readout, self.devices.unlinked_axes, gain);
+        updated.turnscale_skip = false;
+        updated.turnscale_check = crate::turnscale_check::Check::pending(result.requested, &updated, &old, readout.dpi);
+        if let Some(check) = &mut updated.turnscale_check { check.mode = check_mode; }
         let page_is_target = self.turnscale_page.as_ref().is_some_and(|page| page.is_target(target));
         if let Err(error) = self.try_edit_profile(
             game,
@@ -537,6 +552,7 @@ impl AppView {
             return card.into_any_element();
         };
         let profile = self.profile_for(&target.0, &target.1);
+        if cfg!(windows) { card = self.transfer_check_card(card, &target, cx); }
         let (readout, bounds) = match eligibility(tile, profile.as_ref()) {
             Ok(device) => device,
             Err(reason) => return card.child(match_status(reason, cx)).into_any_element(),

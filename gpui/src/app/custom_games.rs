@@ -79,7 +79,7 @@ impl AppView {
         let mut game = entry.to_game();
         game.running = running;
         self.games.push(game);
-        self.restart_game_watcher(cx);
+        self.sync_game_catalog();
         cx.notify();
         true
     }
@@ -98,9 +98,11 @@ impl AppView {
             let update = crate::game_watcher::GameUpdate {
                 id: game.to_owned(), installed: None, running: Some(true),
             };
-            self.apply_game_updates(&[update], cx);
+            self.apply_game_updates(&[update], None, cx);
             // Seed the watcher with this edge so even a very short game produces a close event.
-            self.restart_game_watcher(cx);
+            if let Some(watcher) = &self._game_watcher {
+                watcher.seed_running(self.games.clone(), game);
+            }
         }
     }
 
@@ -115,11 +117,10 @@ impl AppView {
         }
     }
 
-    /// The watchers hold their own copy of the list. The new ones start from
-    /// what is known now, so nothing already running looks newly started.
-    fn restart_game_watcher(&mut self, cx: &mut Context<Self>) {
-        if self._game_watcher.is_some() {
-            self._game_watcher = Some(crate::game_watcher::GameWatcher::start(self.games.clone(), cx));
+    /// Update process matching without restarting periodic install scans.
+    fn sync_game_catalog(&self) {
+        if let Some(watcher) = &self._game_watcher {
+            watcher.sync_catalog(self.games.clone());
         }
     }
 
@@ -136,6 +137,9 @@ impl AppView {
             return;
         }
         // Put the mouse back first, as if the program had closed.
+        if let Some(game) = self.games.iter_mut().find(|game| game.id == id) {
+            game.running = false;
+        }
         self.on_game_closed(id, cx);
         self.games.retain(|game| game.id != id);
         if let Some(icon) = custom::icon_path(id) {
@@ -147,7 +151,7 @@ impl AppView {
             self.removal_dust.start(id, cx.reduce_motion());
             self.profile_editor = None;
         }
-        self.restart_game_watcher(cx);
+        self.sync_game_catalog();
         self.refresh_presence(cx);
         cx.notify();
     }
@@ -171,7 +175,7 @@ impl AppView {
         if let Some(editor) = &mut self.name_editor {
             editor.editing = false;
         }
-        self.restart_game_watcher(cx);
+        self.sync_game_catalog();
         self.refresh_presence(cx);
         self.show_toast("Name saved.", false, cx);
     }

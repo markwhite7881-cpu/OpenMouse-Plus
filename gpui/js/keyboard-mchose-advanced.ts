@@ -356,6 +356,10 @@ export async function runCalibration(client: any, profile: number, step: number)
     try {
       await running.calibrate("end");
       await running.setDebugMode(started, false);
+    } catch {
+      // A reconnected board may no longer accept commands on the original handle.
+      await client.calibrate("end");
+      await client.setDebugMode(started, false);
     } finally {
       endCalibrationSession();
     }

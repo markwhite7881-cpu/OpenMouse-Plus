@@ -23,6 +23,7 @@ const VISIBLE_FOR: Duration = Duration::from_secs(4);
 enum OverlayKind {
     Message { text: String, error: bool },
     Battery { device: String, percent: u8 },
+    Charged { device: String },
 }
 
 struct OverlayView {
@@ -40,6 +41,13 @@ impl Render for OverlayView {
                     let accent = if *error { cx.theme().danger } else { cx.theme().primary };
                     (IconName::Bell, accent, crate::i18n::tr(text), None, None)
                 }
+                OverlayKind::Charged { device } => (
+                    IconName::BatteryMedium,
+                    cx.theme().primary,
+                    if crate::i18n::russian() { "Зарядка завершена" } else { "Fully charged" }.into(),
+                    Some(device.clone()),
+                    Some("100%".into()),
+                ),
                 OverlayKind::Battery { device, percent } => {
                     let critical = *percent <= 15;
                     let accent = rgb(if critical { 0xef4444 } else { 0xf59e0b }).into();
@@ -132,6 +140,15 @@ pub fn show_battery(
     corner: OverlayCorner,
 ) -> Option<AnyWindowHandle> {
     show_kind(cx, previous, OverlayKind::Battery { device, percent }, corner)
+}
+
+pub fn show_charged(
+    cx: &mut App,
+    previous: Option<AnyWindowHandle>,
+    device: String,
+    corner: OverlayCorner,
+) -> Option<AnyWindowHandle> {
+    show_kind(cx, previous, OverlayKind::Charged { device }, corner)
 }
 
 fn show_kind(

@@ -18,10 +18,11 @@ pub enum TrayBatteryTheme {
     Pill,
     /// Plain percentage digits with no background or bar.
     Percent,
+    Badge,
 }
 
 impl TrayBatteryTheme {
-    pub const ALL: [Self; 4] = [Self::Classic, Self::Minimal, Self::Pill, Self::Percent];
+    pub const ALL: [Self; 5] = [Self::Classic, Self::Minimal, Self::Pill, Self::Percent, Self::Badge];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -29,6 +30,7 @@ impl TrayBatteryTheme {
             Self::Minimal => "minimal",
             Self::Pill => "pill",
             Self::Percent => "percent",
+            Self::Badge => "badge",
         }
     }
 
@@ -37,6 +39,7 @@ impl TrayBatteryTheme {
             "minimal" => Self::Minimal,
             "pill" => Self::Pill,
             "percent" => Self::Percent,
+            "badge" => Self::Badge,
             _ => Self::Classic,
         }
     }
@@ -47,6 +50,7 @@ impl TrayBatteryTheme {
             Self::Minimal => "Minimal",
             Self::Pill => "Pill",
             Self::Percent => "Percent",
+            Self::Badge => if crate::i18n::russian() { "Индикатор" } else { "Badge" },
         }
     }
 
@@ -56,6 +60,7 @@ impl TrayBatteryTheme {
             Self::Minimal => "Monochrome",
             Self::Pill => "Solid battery",
             Self::Percent => "Plain percentage",
+            Self::Badge => if crate::i18n::russian() { "Число на шкале" } else { "Number on level bar" },
         }
     }
 }
@@ -68,13 +73,20 @@ pub struct BatteryStatus {
     pub charging: bool,
     pub theme: TrayBatteryTheme,
     pub alert_threshold: u8,
+    pub estimate: Option<String>,
+    pub light_taskbar: bool,
 }
 
 pub(crate) fn format_tooltip(status: Option<&BatteryStatus>) -> String {
-    match status {
-        Some(b) if b.charging => format!("{} - {}% ({})", b.name, b.percent, crate::i18n::text("Charging")),
-        Some(b) => format!("{} - {}%", b.name, b.percent),
-        None => "OpenMouse+".to_string(),
+    let Some(b) = status else { return "OpenMouse+".to_string() };
+    let base = if b.charging {
+        format!("{} - {}% ({})", b.name, b.percent, crate::i18n::text("Charging"))
+    } else {
+        format!("{} - {}%", b.name, b.percent)
+    };
+    match &b.estimate {
+        Some(estimate) => format!("{base} - {estimate}"),
+        None => base,
     }
 }
 
@@ -92,13 +104,29 @@ pub(crate) fn render_battery_rgba(
     charging: bool,
     theme: TrayBatteryTheme,
     alert_threshold: u8,
+    light: bool,
 ) -> Vec<u8> {
     match theme {
-        TrayBatteryTheme::Percent => render_percent_rgba(percent, charging, alert_threshold),
-        TrayBatteryTheme::Pill => render_pill_battery_rgba(percent, charging),
-        TrayBatteryTheme::Minimal => render_outline_battery_rgba(percent, charging, true),
-        TrayBatteryTheme::Classic => render_outline_battery_rgba(percent, charging, false),
+        TrayBatteryTheme::Percent => render_percent_rgba(percent, charging, alert_threshold, light),
+        TrayBatteryTheme::Badge => render_badge_rgba(percent, charging, alert_threshold, light, 2),
+        TrayBatteryTheme::Pill => render_pill_battery_rgba(percent, charging, light),
+        TrayBatteryTheme::Minimal => render_outline_battery_rgba(percent, charging, true, light),
+        TrayBatteryTheme::Classic => render_outline_battery_rgba(percent, charging, false, light),
     }
+}
+
+#[cfg(windows)]
+pub fn light_taskbar() -> bool {
+    use winreg::enums::HKEY_CURRENT_USER;
+    winreg::RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+        .and_then(|key| key.get_value::<u32, _>("SystemUsesLightTheme"))
+        .is_ok_and(|value| value == 1)
+}
+
+#[cfg(not(windows))]
+pub fn light_taskbar() -> bool {
+    false
 }
 
 #[cfg(windows)]
@@ -173,19 +201,19 @@ fn level_color(percent: u8, charging: bool) -> [u8; 4] {
     }
 }
 
-fn draw_bolt(set_px: &mut impl FnMut(usize, usize, [u8; 4]), color: [u8; 4]) {
+fn draw_bolt(mut plot: impl FnMut(usize, usize)) {
     const BOLT: [(usize, usize); 14] = [
         (15, 11), (14, 12), (13, 13), (12, 14),
         (11, 15), (12, 15), (13, 15), (14, 15), (15, 15), (16, 15),
         (15, 16), (14, 17), (13, 18), (12, 19),
     ];
     for (x, y) in BOLT {
-        set_px(x, y, color);
-        set_px(x + 1, y, color);
+        plot(x, y);
+        plot(x + 1, y);
     }
 }
 
-fn render_outline_battery_rgba(percent: u8, charging: bool, monochrome: bool) -> Vec<u8> {
+fn render_outline_battery_rgba(percent: u8, charging: bool, monochrome: bool, light: bool) -> Vec<u8> {
     const SIZE: usize = 32;
     let percent = percent.min(100);
     let mut buf = vec![0u8; SIZE * SIZE * 4];
@@ -200,6 +228,8 @@ fn render_outline_battery_rgba(percent: u8, charging: bool, monochrome: bool) ->
     let fill_color = if monochrome {
         if !charging && percent <= 15 {
             [239, 68, 68, 255]
+        } else if light {
+            [40, 42, 50, 255]
         } else {
             [244, 244, 248, 255]
         }
@@ -209,6 +239,8 @@ fn render_outline_battery_rgba(percent: u8, charging: bool, monochrome: bool) ->
 
     let outline = if !charging && percent <= 15 {
         [239, 68, 68, 255]
+    } else if light {
+        [64, 68, 78, 255]
     } else {
         [218, 222, 230, 255]
     };
@@ -248,14 +280,16 @@ fn render_outline_battery_rgba(percent: u8, charging: bool, monochrome: bool) ->
     }
 
     if charging {
-        let bolt_color = if monochrome { [24, 24, 28, 255] } else { [255, 255, 255, 255] };
-        draw_bolt(&mut set_px, bolt_color);
+        let fill_end = 5 + fill_w;
+        let on_fill = if monochrome && !light { [24, 24, 28, 255] } else { [255, 255, 255, 255] };
+        let on_empty = if light { [24, 24, 28, 255] } else { [255, 255, 255, 255] };
+        draw_bolt(|x, y| set_px(x, y, if x < fill_end { on_fill } else { on_empty }));
     }
 
     buf
 }
 
-fn render_pill_battery_rgba(percent: u8, charging: bool) -> Vec<u8> {
+fn render_pill_battery_rgba(percent: u8, charging: bool, light: bool) -> Vec<u8> {
     const SIZE: usize = 32;
     let percent = percent.min(100);
     let mut buf = vec![0u8; SIZE * SIZE * 4];
@@ -269,7 +303,13 @@ fn render_pill_battery_rgba(percent: u8, charging: bool) -> Vec<u8> {
 
     let fill_color = level_color(percent, charging);
     let empty_bg = [72, 76, 86, 220];
-    let nub_color = if percent >= 95 { fill_color } else { [180, 186, 196, 235] };
+    let nub_color = if percent >= 95 {
+        fill_color
+    } else if light {
+        [110, 116, 128, 235]
+    } else {
+        [180, 186, 196, 235]
+    };
 
     // Solid rounded pill body: x in [2..26] (24px wide), y in [8..24] (16px tall).
     let fill_x = if percent == 0 { 2 } else { 2 + ((percent as usize * 24 + 50) / 100).max(2) };
@@ -294,27 +334,28 @@ fn render_pill_battery_rgba(percent: u8, charging: bool) -> Vec<u8> {
     }
 
     if charging {
-        draw_bolt(&mut set_px, [255, 255, 255, 255]);
+        draw_bolt(|x, y| set_px(x, y, [255, 255, 255, 255]));
     }
 
     buf
 }
 
-fn percent_text_color(percent: u8, charging: bool, alert_threshold: u8) -> [u8; 4] {
+fn percent_text_color(percent: u8, charging: bool, alert_threshold: u8, light: bool) -> [u8; 4] {
+    let plain = if light { [32, 34, 42, 255] } else { [255, 255, 255, 255] };
     if charging {
-        return [255, 255, 255, 255];
+        return plain;
     }
     let warning_threshold = alert_threshold.saturating_add(20).max(50);
     if percent <= alert_threshold {
         [239, 68, 68, 255] // red at or below alert threshold
     } else if percent <= warning_threshold {
-        [250, 204, 21, 255] // yellow below warning threshold
+        if light { [180, 120, 0, 255] } else { [250, 204, 21, 255] }
     } else {
-        [255, 255, 255, 255] // white
+        plain
     }
 }
 
-fn render_percent_rgba(percent: u8, charging: bool, alert_threshold: u8) -> Vec<u8> {
+fn render_percent_rgba(percent: u8, charging: bool, alert_threshold: u8, light: bool) -> Vec<u8> {
     const SIZE: usize = 32;
     let percent = percent.min(100);
     let mut buf = vec![0u8; SIZE * SIZE * 4];
@@ -326,46 +367,127 @@ fn render_percent_rgba(percent: u8, charging: bool, alert_threshold: u8) -> Vec<
         }
     };
 
-    let text_color = percent_text_color(percent, charging, alert_threshold);
+    let text_color = percent_text_color(percent, charging, alert_threshold, light);
+    let mut plot = |x: usize, y: usize| set_px(x, y, text_color);
 
-    const DIGITS_5X7: [[u8; 7]; 10] = [
-        [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
-        [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
-        [0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111],
-        [0b01110, 0b10001, 0b00001, 0b00110, 0b00001, 0b10001, 0b01110],
-        [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010],
-        [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110],
-        [0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110],
-        [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000],
-        [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
-        [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100],
-    ];
-    const NARROW_ONE: [u8; 7] = [0b010, 0b110, 0b010, 0b010, 0b010, 0b010, 0b111];
-    const NARROW_ZERO: [u8; 7] = [0b0110, 0b1001, 0b1001, 0b1001, 0b1001, 0b1001, 0b0110];
+    if percent == 100 {
+        draw_glyph(&mut plot, 3, 5, 3, 2, 3, &NARROW_ONE);
+        draw_glyph(&mut plot, 11, 5, 4, 2, 3, &NARROW_ZERO);
+        draw_glyph(&mut plot, 21, 5, 4, 2, 3, &NARROW_ZERO);
+    } else if percent >= 10 {
+        draw_glyph(&mut plot, 0, 5, 5, 3, 3, &DIGITS_5X7[(percent / 10) as usize]);
+        draw_glyph(&mut plot, 17, 5, 5, 3, 3, &DIGITS_5X7[(percent % 10) as usize]);
+    } else {
+        draw_glyph(&mut plot, 8, 5, 5, 3, 3, &DIGITS_5X7[percent as usize]);
+    }
 
-    let mut draw_glyph = |ox: usize, oy: usize, width: usize, scale_x: usize, scale_y: usize, rows: &[u8; 7]| {
-        for (ry, &bits) in rows.iter().enumerate() {
-            for rx in 0..width {
-                if (bits >> (width - 1 - rx)) & 1 != 0 {
-                    for sy in 0..scale_y {
-                        for sx in 0..scale_x {
-                            set_px(ox + rx * scale_x + sx, oy + ry * scale_y + sy, text_color);
-                        }
+    buf
+}
+
+const DIGITS_5X7: [[u8; 7]; 10] = [
+    [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
+    [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
+    [0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111],
+    [0b01110, 0b10001, 0b00001, 0b00110, 0b00001, 0b10001, 0b01110],
+    [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010],
+    [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110],
+    [0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110],
+    [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000],
+    [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
+    [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100],
+];
+const NARROW_ONE: [u8; 7] = [0b010, 0b110, 0b010, 0b010, 0b010, 0b010, 0b111];
+const NARROW_ZERO: [u8; 7] = [0b0110, 0b1001, 0b1001, 0b1001, 0b1001, 0b1001, 0b0110];
+
+fn draw_glyph(
+    plot: &mut impl FnMut(usize, usize),
+    ox: usize,
+    oy: usize,
+    width: usize,
+    scale_x: usize,
+    scale_y: usize,
+    rows: &[u8],
+) {
+    for (ry, &bits) in rows.iter().enumerate() {
+        for rx in 0..width {
+            if (bits >> (width - 1 - rx)) & 1 != 0 {
+                for sy in 0..scale_y {
+                    for sx in 0..scale_x {
+                        plot(ox + rx * scale_x + sx, oy + ry * scale_y + sy);
                     }
                 }
             }
         }
+    }
+}
+
+const BADGE_DIGITS: [[u8; 8]; 10] = [
+    [0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
+    [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
+    [0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111],
+    [0b01110, 0b10001, 0b00001, 0b00110, 0b00001, 0b00001, 0b10001, 0b01110],
+    [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010, 0b00010],
+    [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b00001, 0b10001, 0b01110],
+    [0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b10001, 0b01110],
+    [0b11111, 0b00001, 0b00010, 0b00010, 0b00100, 0b00100, 0b00100, 0b00100],
+    [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b10001, 0b01110],
+    [0b01110, 0b10001, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100],
+];
+const BADGE_ONE: [u8; 8] = [0b01, 0b11, 0b01, 0b01, 0b01, 0b01, 0b01, 0b01];
+const BADGE_ZERO: [u8; 8] = [0b0110, 0b1001, 0b1001, 0b1001, 0b1001, 0b1001, 0b1001, 0b0110];
+
+pub(crate) fn render_badge_rgba(percent: u8, charging: bool, alert_threshold: u8, light: bool, scale: usize) -> Vec<u8> {
+    let size = 16 * scale;
+    let percent = percent.min(100);
+    let mut buf = vec![0u8; size * size * 4];
+
+    let mut set_px = |x: usize, y: usize, color: [u8; 4]| {
+        if x < size && y < size {
+            let i = (y * size + x) * 4;
+            buf[i..i + 4].copy_from_slice(&color);
+        }
     };
 
-    if percent == 100 {
-        draw_glyph(3, 5, 3, 2, 3, &NARROW_ONE);
-        draw_glyph(11, 5, 4, 2, 3, &NARROW_ZERO);
-        draw_glyph(21, 5, 4, 2, 3, &NARROW_ZERO);
-    } else if percent >= 10 {
-        draw_glyph(0, 5, 5, 3, 3, &DIGITS_5X7[(percent / 10) as usize]);
-        draw_glyph(17, 5, 5, 3, 3, &DIGITS_5X7[(percent % 10) as usize]);
+    let white = [255, 255, 255, 255];
+    let ink = [24, 24, 28, 255];
+    let gray = if light { [176, 180, 190, 255] } else { [128, 132, 142, 255] };
+    let (fill, empty, on_fill, on_empty) = if !charging && percent <= alert_threshold {
+        ([239, 68, 68, 255], [153, 27, 27, 255], white, white)
+    } else if charging {
+        ([52, 211, 153, 255], gray, ink, ink)
+    } else if light {
+        ([40, 42, 50, 255], gray, white, ink)
     } else {
-        draw_glyph(8, 5, 5, 3, 3, &DIGITS_5X7[percent as usize]);
+        ([244, 244, 248, 255], gray, ink, ink)
+    };
+    let fill_x = (percent as usize * size + 50) / 100;
+    let unit = scale as f32;
+
+    for y in 2 * scale..14 * scale {
+        for x in 0..size {
+            let px = x as f32 + 0.5;
+            let dx = px - px.clamp(6.0 * unit, 10.0 * unit);
+            let dy = y as f32 + 0.5 - 8.0 * unit;
+            let coverage = (6.0 * unit + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0);
+            if coverage > 0.0 {
+                let mut color = if x < fill_x { fill } else { empty };
+                color[3] = (color[3] as f32 * coverage).round() as u8;
+                set_px(x, y, color);
+            }
+        }
+    }
+
+    let mut plot = |x: usize, y: usize| set_px(x, y, if x < fill_x { on_fill } else { on_empty });
+    let mut glyph = |ox: usize, width: usize, rows: &[u8]| draw_glyph(&mut plot, ox * scale, 4 * scale, width, scale, scale, rows);
+    if percent == 100 {
+        glyph(2, 2, &BADGE_ONE);
+        glyph(5, 4, &BADGE_ZERO);
+        glyph(10, 4, &BADGE_ZERO);
+    } else if percent >= 10 {
+        glyph(2, 5, &BADGE_DIGITS[(percent / 10) as usize]);
+        glyph(8, 5, &BADGE_DIGITS[(percent % 10) as usize]);
+    } else {
+        glyph(5, 5, &BADGE_DIGITS[percent as usize]);
     }
 
     buf
@@ -390,7 +512,8 @@ mod linux_imp {
         Show(Option<String>),
         Quit,
         Battery(Option<BatteryStatus>),
-        RefreshLanguage,
+        /// Rebuild the menu/tooltip after a language switch.
+        RefreshLabels,
         /// The StatusNotifierWatcher (the panel's tray host) went away or came back.
         TrayHost(bool),
     }
@@ -409,6 +532,7 @@ mod linux_imp {
                         status.charging,
                         status.theme,
                         status.alert_threshold,
+                        status.light_taskbar,
                     ),
                     32,
                     32,
@@ -472,7 +596,7 @@ mod linux_imp {
                 .into(),
                 MenuItem::Separator,
                 StandardItem {
-                    label: crate::i18n::tr("Open OpenMouse+"),
+                    label: crate::i18n::text("Open OpenMouse+").into(),
                     activate: Box::new(|tray: &mut Self| {
                         let token = ksni::current_xdg_activation_token();
                         let _ = tray.commands.unbounded_send(Command::Show(token));
@@ -481,7 +605,7 @@ mod linux_imp {
                 }
                 .into(),
                 StandardItem {
-                    label: crate::i18n::tr("Quit"),
+                    label: crate::i18n::text("Quit").into(),
                     activate: Box::new(|tray: &mut Self| {
                         let _ = tray.commands.unbounded_send(Command::Quit);
                     }),
@@ -523,13 +647,17 @@ mod linux_imp {
         });
     }
 
-    pub fn refresh_language() {
-        if let Some(commands) = COMMANDS.get() { let _ = commands.unbounded_send(Command::RefreshLanguage); }
-    }
-
     pub fn set_battery(status: Option<BatteryStatus>) {
         if let Some(commands) = COMMANDS.get() {
             let _ = commands.unbounded_send(Command::Battery(status));
+        }
+    }
+
+    /// Menu labels are computed in `menu()`/`tool_tip()`; nudge the host to
+    /// re-read them after a language switch.
+    pub fn refresh_language() {
+        if let Some(commands) = COMMANDS.get() {
+            let _ = commands.unbounded_send(Command::RefreshLabels);
         }
     }
 
@@ -608,6 +736,8 @@ mod linux_imp {
                         ACTIVITY.set_active(true);
                     }
                     Command::Quit => {
+                        crate::pointer_speed::restore_desktop();
+                        crate::macro_runner::shutdown();
                         cx.update(|cx| cx.quit());
                         break;
                     }
@@ -630,12 +760,14 @@ mod linux_imp {
                             }
                         });
                     }
-                    Command::RefreshLanguage => {
-                        if let Some(handle) = &handle { let _ = handle.update(|_| ()).await; }
-                    }
                     Command::Battery(status) => {
                         if let Some(handle) = &handle {
                             let _ = handle.update(|tray| tray.status = status).await;
+                        }
+                    }
+                    Command::RefreshLabels => {
+                        if let Some(handle) = &handle {
+                            let _ = handle.update(|_| {}).await;
                         }
                     }
                 }
@@ -664,7 +796,7 @@ mod imp {
 
     use futures::channel::mpsc;
     use futures::StreamExt as _;
-    use gpui_kit::{AnyWindowHandle, App, AppContext as _, Window};
+    use gpui_kit::{AnyWindowHandle, App, AppContext as _, AsyncApp, Window};
     use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
     use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
@@ -677,20 +809,26 @@ mod imp {
         Show,
         Quit,
         Battery(Option<BatteryStatus>),
-        RefreshLanguage,
+        /// Re-apply menu/tooltip text after a language switch; the menu is
+        /// built once at install and its items are cached.
+        RefreshLabels,
+        #[cfg(windows)]
+        Taskbar(bool),
     }
 
     #[cfg(windows)]
     mod platform {
-        use gpui_kit::Window;
+        use gpui_kit::{AnyWindowHandle, AppContext as _, AsyncApp, Window};
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         use tray_icon::Icon;
 
         #[link(name = "user32")]
         extern "system" {
+            fn IsWindow(hwnd: isize) -> i32;
             fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
-            fn SetForegroundWindow(hwnd: isize) -> i32;
             fn IsIconic(hwnd: isize) -> i32;
+            fn GetDpiForSystem() -> u32;
+            fn GetSystemMetricsForDpi(index: i32, dpi: u32) -> i32;
         }
 
         #[link(name = "kernel32")]
@@ -717,6 +855,11 @@ mod imp {
             Icon::from_resource(APP_ICON_RESOURCE, Some((32, 32))).ok()
         }
 
+        pub fn tray_icon_size() -> u32 {
+            const SM_CXSMICON: i32 = 49;
+            unsafe { GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem()) }.max(0) as u32
+        }
+
         /// Hides the window and its taskbar button, then asks Windows to trim
         /// cold pages from our working set while we sit in the tray.
         pub fn hide_window(window: &Window) {
@@ -728,12 +871,21 @@ mod imp {
             }
         }
 
-        pub fn show_window(window: &mut Window) {
-            if let Some(hwnd) = hwnd_of(window) {
-                unsafe {
-                    ShowWindow(hwnd, if IsIconic(hwnd) != 0 { SW_RESTORE } else { SW_SHOW });
-                    SetForegroundWindow(hwnd);
+        pub fn show_window(cx: &mut AsyncApp, window: AnyWindowHandle) {
+            let Some(hwnd) = cx.update_window(window, |_, window, _| hwnd_of(window)).ok().flatten() else {
+                return;
+            };
+            // Run outside GPUI's App RefCell borrow: ShowWindow re-enters GPUI's
+            // WndProc synchronously (WM_SHOWWINDOW / WM_ACTIVATE / WM_SIZE),
+            // which panics with "RefCell already borrowed" inside `update_window`.
+            // Keeping it synchronous here (rather than ShowWindowAsync) ensures
+            // the window is visible and un-minimized before `activate_window()`
+            // runs its foreground task.
+            unsafe {
+                if IsWindow(hwnd) == 0 {
+                    return;
                 }
+                ShowWindow(hwnd, if IsIconic(hwnd) != 0 { SW_RESTORE } else { SW_SHOW });
             }
         }
     }
@@ -741,7 +893,7 @@ mod imp {
     #[cfg(target_os = "macos")]
     pub(super) mod platform {
         use cocoa::base::{id, nil};
-        use gpui_kit::Window;
+        use gpui_kit::{AnyWindowHandle, AsyncApp, Window};
         use objc::{class, msg_send, sel, sel_impl};
         use tray_icon::Icon;
 
@@ -759,7 +911,7 @@ mod imp {
             }
         }
 
-        pub fn show_window(_window: &mut Window) {
+        pub fn show_window(_cx: &mut AsyncApp, _window: AnyWindowHandle) {
             unsafe {
                 let app: id = msg_send![class!(NSApplication), sharedApplication];
                 let _: () = msg_send![app, unhide: nil];
@@ -792,30 +944,37 @@ mod imp {
 
     /// Brings `window` back from the tray or from minimized, focuses it and
     /// tells the background loops someone is looking again.
-    pub fn show(window: &mut Window) {
-        platform::show_window(window);
-        window.activate_window();
+    pub fn show(cx: &mut AsyncApp, window: AnyWindowHandle) {
+        platform::show_window(cx, window);
+        let _ = cx.update_window(window, |_, window, _| window.activate_window());
         ACTIVITY.set_active(true);
     }
 
     /// Updates the tray icon, tooltip and menu status with the active mouse's
     /// battery, or reverts to the default app icon when `None`.
-    pub fn refresh_language() {
-        if let Some(commands) = COMMANDS.get() { let _ = commands.unbounded_send(Command::RefreshLanguage); }
-    }
-
     pub fn set_battery(status: Option<BatteryStatus>) {
         if let Some(tx) = COMMANDS.get() {
             let _ = tx.unbounded_send(Command::Battery(status));
         }
     }
 
-    fn status_icon(status: Option<&BatteryStatus>) -> Option<Icon> {
-        status.and_then(|b| battery_icon(b.percent, b.charging, b.theme, b.alert_threshold)).or_else(platform::icon)
+    /// Re-applies the tray menu and tooltip text in the current language.
+    pub fn refresh_language() {
+        if let Some(tx) = COMMANDS.get() {
+            let _ = tx.unbounded_send(Command::RefreshLabels);
+        }
     }
 
-    fn battery_icon(percent: u8, charging: bool, theme: TrayBatteryTheme, alert_threshold: u8) -> Option<Icon> {
-        Icon::from_rgba(render_battery_rgba(percent, charging, theme, alert_threshold), 32, 32).ok()
+    fn battery_icon(percent: u8, charging: bool, theme: TrayBatteryTheme, alert_threshold: u8, light: bool) -> Option<Icon> {
+        #[cfg(windows)]
+        if theme == TrayBatteryTheme::Badge {
+            let size = platform::tray_icon_size();
+            if size >= 16 && size % 16 == 0 {
+                let rgba = super::render_badge_rgba(percent, charging, alert_threshold, light, size as usize / 16);
+                return Icon::from_rgba(rgba, size, size).ok();
+            }
+        }
+        Icon::from_rgba(render_battery_rgba(percent, charging, theme, alert_threshold, light), 32, 32).ok()
     }
 
     /// Creates the tray icon and makes closing `window` hide it. Returns
@@ -878,33 +1037,68 @@ mod imp {
         cx.spawn(async move |cx| {
             let tray = tray;
             let status_item = status_item;
+            let open_item = open;
+            let quit_item = quit;
             let mut last_battery: Option<BatteryStatus> = None;
             while let Some(command) = queue.next().await {
-                match command {
+                let status = match command {
                     Command::Show => {
-                        let _ = cx.update_window(window, |_, window, _| show(window));
+                        show(cx, window);
+                        continue;
                     }
                     Command::Quit => {
+                        crate::pointer_speed::restore_desktop();
+                        crate::macro_runner::shutdown();
                         cx.update(|cx| cx.quit());
+                        continue;
                     }
-                    Command::RefreshLanguage => {
-                        let _ = tray.set_icon(status_icon(last_battery.as_ref()));
-                        open.set_text(crate::i18n::text("Open OpenMouse+"));
-                        quit.set_text(crate::i18n::text("Quit"));
-                        let _ = tray.set_tooltip(Some(format_tooltip(last_battery.as_ref())));
+                    Command::RefreshLabels => {
+                        open_item.set_text(crate::i18n::text("Open OpenMouse+"));
+                        quit_item.set_text(crate::i18n::text("Quit"));
                         status_item.set_text(format_menu_status(last_battery.as_ref()));
-                    }
-                    Command::Battery(status) => {
-                        if status == last_battery {
-                            continue;
-                        }
-                        last_battery = status;
                         let tooltip = format_tooltip(last_battery.as_ref());
                         let _ = tray.set_tooltip(Some(&tooltip));
-                        status_item.set_text(format_menu_status(last_battery.as_ref()));
-                        let _ = tray.set_icon(status_icon(last_battery.as_ref()));
+                        continue;
+                    }
+                    Command::Battery(status) => status,
+                    #[cfg(windows)]
+                    Command::Taskbar(light) => last_battery.clone().map(|b| BatteryStatus { light_taskbar: light, ..b }),
+                };
+                if status == last_battery {
+                    continue;
+                }
+                last_battery = status;
+                let tooltip = format_tooltip(last_battery.as_ref());
+                let _ = tray.set_tooltip(Some(&tooltip));
+                status_item.set_text(format_menu_status(last_battery.as_ref()));
+                match &last_battery {
+                    Some(b) => {
+                        let _ = tray.set_icon(
+                            battery_icon(b.percent, b.charging, b.theme, b.alert_threshold, b.light_taskbar)
+                                .or_else(platform::icon),
+                        );
                         #[cfg(target_os = "macos")]
-                        tray.set_title(last_battery.as_ref().map(|b| format!("{}%", b.percent)));
+                        tray.set_title(Some(format!("{}%", b.percent)));
+                    }
+                    None => {
+                        let _ = tray.set_icon(platform::icon());
+                        #[cfg(target_os = "macos")]
+                        tray.set_title(None::<&str>);
+                    }
+                }
+            }
+        })
+        .detach();
+
+        #[cfg(windows)]
+        cx.spawn(async move |cx| {
+            let mut light = super::light_taskbar();
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
+                if super::light_taskbar() != light {
+                    light = !light;
+                    if let Some(commands) = COMMANDS.get() {
+                        let _ = commands.unbounded_send(Command::Taskbar(light));
                     }
                 }
             }
@@ -946,8 +1140,9 @@ pub fn hide(_window: &gpui_kit::Window) {}
 /// Without a tray the window is never hidden, only possibly minimized or
 /// behind others: ask the window manager to bring it forward.
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-pub fn show(window: &mut gpui_kit::Window) {
-    window.activate_window();
+pub fn show(cx: &mut gpui_kit::AsyncApp, window: gpui_kit::AnyWindowHandle) {
+    use gpui_kit::AppContext as _;
+    let _ = cx.update_window(window, |_, window, _| window.activate_window());
 }
 
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
@@ -962,6 +1157,7 @@ mod tests {
 
     #[test]
     fn tooltip_and_menu_format_battery_and_charging() {
+        let charging_label = crate::i18n::text("Charging");
         assert_eq!(format_tooltip(None), "OpenMouse+");
         assert_eq!(format_menu_status(None), "OpenMouse+");
 
@@ -971,13 +1167,22 @@ mod tests {
             charging: false,
             theme: TrayBatteryTheme::Classic,
             alert_threshold: 15,
+            estimate: None,
+            light_taskbar: false,
         };
         assert_eq!(format_tooltip(Some(&status)), "Superlight 2 - 84%");
         assert_eq!(format_menu_status(Some(&status)), "Superlight 2 · 84%");
 
-        let charging = BatteryStatus { charging: true, ..status };
-        assert_eq!(format_tooltip(Some(&charging)), format!("Superlight 2 - 84% ({})",crate::i18n::text("Charging")));
-        assert_eq!(format_menu_status(Some(&charging)), format!("Superlight 2 · 84% ({})",crate::i18n::text("Charging")));
+        let charging = BatteryStatus { charging: true, ..status.clone() };
+        assert_eq!(format_tooltip(Some(&charging)), format!("Superlight 2 - 84% ({charging_label})"));
+        assert_eq!(format_menu_status(Some(&charging)), format!("Superlight 2 · 84% ({charging_label})"));
+
+        let draining = BatteryStatus { estimate: Some("about 15h of use left".into()), ..status.clone() };
+        assert_eq!(format_tooltip(Some(&draining)), "Superlight 2 - 84% - about 15h of use left");
+        assert_eq!(format_menu_status(Some(&draining)), "Superlight 2 · 84%");
+
+        let filling = BatteryStatus { charging: true, estimate: Some("full in about 40m".into()), ..status };
+        assert_eq!(format_tooltip(Some(&filling)), format!("Superlight 2 - 84% ({charging_label}) - full in about 40m"));
     }
 
     #[test]
@@ -999,27 +1204,108 @@ mod tests {
         };
         for theme in TrayBatteryTheme::ALL {
             for (pct, charging) in [(0, false), (10, false), (20, false), (45, false), (84, false), (100, true)] {
-                let rgba = render_battery_rgba(pct, charging, theme, 15);
+                let rgba = render_battery_rgba(pct, charging, theme, 15, false);
                 assert_eq!(rgba.len(), 32 * 32 * 4);
                 assert_eq!(px_at(&rgba, 0, 0)[3], 0);
             }
         }
         // Classic: 0% has empty interior; 100% fills the full interior; colors match level.
-        assert_eq!(px_at(&render_battery_rgba(0, false, TrayBatteryTheme::Classic, 15), 6, 16)[3], 0);
-        assert_eq!(px_at(&render_battery_rgba(10, false, TrayBatteryTheme::Classic, 15), 6, 16), [239, 68, 68, 255]);
-        assert_eq!(px_at(&render_battery_rgba(40, false, TrayBatteryTheme::Classic, 15), 6, 16), [245, 158, 11, 255]);
-        assert_eq!(px_at(&render_battery_rgba(85, false, TrayBatteryTheme::Classic, 15), 6, 16), [34, 197, 94, 255]);
-        assert_eq!(px_at(&render_battery_rgba(100, false, TrayBatteryTheme::Classic, 15), 22, 16), [34, 197, 94, 255]);
+        assert_eq!(px_at(&render_battery_rgba(0, false, TrayBatteryTheme::Classic, 15, false), 6, 16)[3], 0);
+        assert_eq!(px_at(&render_battery_rgba(10, false, TrayBatteryTheme::Classic, 15, false), 6, 16), [239, 68, 68, 255]);
+        assert_eq!(px_at(&render_battery_rgba(40, false, TrayBatteryTheme::Classic, 15, false), 6, 16), [245, 158, 11, 255]);
+        assert_eq!(px_at(&render_battery_rgba(85, false, TrayBatteryTheme::Classic, 15, false), 6, 16), [34, 197, 94, 255]);
+        assert_eq!(px_at(&render_battery_rgba(100, false, TrayBatteryTheme::Classic, 15, false), 22, 16), [34, 197, 94, 255]);
         // Minimal: stays monochrome above 15%, turns red at <= 15%.
-        assert_eq!(px_at(&render_battery_rgba(85, false, TrayBatteryTheme::Minimal, 15), 6, 16), [244, 244, 248, 255]);
-        assert_eq!(px_at(&render_battery_rgba(15, false, TrayBatteryTheme::Minimal, 15), 6, 16), [239, 68, 68, 255]);
+        assert_eq!(px_at(&render_battery_rgba(85, false, TrayBatteryTheme::Minimal, 15, false), 6, 16), [244, 244, 248, 255]);
+        assert_eq!(px_at(&render_battery_rgba(15, false, TrayBatteryTheme::Minimal, 15, false), 6, 16), [239, 68, 68, 255]);
         // Percent: plain transparent background (no box/bar), white -> yellow -> red at alert_threshold.
-        let p_high = render_battery_rgba(71, false, TrayBatteryTheme::Percent, 20);
+        let p_high = render_battery_rgba(71, false, TrayBatteryTheme::Percent, 20, false);
         assert_eq!(px_at(&p_high, 16, 28)[3], 0);
         assert_eq!(px_at(&p_high, 1, 6), [255, 255, 255, 255]);
-        let p_warn = render_battery_rgba(35, false, TrayBatteryTheme::Percent, 20);
+        let p_warn = render_battery_rgba(35, false, TrayBatteryTheme::Percent, 20, false);
         assert_eq!(px_at(&p_warn, 4, 6), [250, 204, 21, 255]);
-        let p_alert = render_battery_rgba(20, false, TrayBatteryTheme::Percent, 20);
+        let p_alert = render_battery_rgba(20, false, TrayBatteryTheme::Percent, 20, false);
         assert_eq!(px_at(&p_alert, 4, 6), [239, 68, 68, 255]);
+    }
+
+    #[test]
+    fn a_light_taskbar_gets_dark_outlines_and_digits_but_keeps_level_colors() {
+        let px_at = |rgba: &[u8], x: usize, y: usize| -> [u8; 4] {
+            let i = (y * 32 + x) * 4;
+            [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+        };
+        let classic = render_battery_rgba(85, false, TrayBatteryTheme::Classic, 15, true);
+        assert_eq!(px_at(&classic, 2, 16), [64, 68, 78, 255]);
+        assert_eq!(px_at(&classic, 6, 16), [34, 197, 94, 255]);
+        assert_eq!(px_at(&render_battery_rgba(85, false, TrayBatteryTheme::Minimal, 15, true), 6, 16), [40, 42, 50, 255]);
+        assert_eq!(px_at(&render_battery_rgba(10, false, TrayBatteryTheme::Classic, 15, true), 2, 16), [239, 68, 68, 255]);
+        assert_eq!(px_at(&render_battery_rgba(71, false, TrayBatteryTheme::Percent, 20, true), 1, 6), [32, 34, 42, 255]);
+        assert_eq!(px_at(&render_battery_rgba(35, false, TrayBatteryTheme::Percent, 20, true), 4, 6), [180, 120, 0, 255]);
+        assert_eq!(px_at(&render_battery_rgba(85, false, TrayBatteryTheme::Classic, 15, false), 2, 16), [218, 222, 230, 255]);
+    }
+
+    #[test]
+    fn badge_fills_the_pill_up_to_the_level_and_turns_red_when_low() {
+        let px_at = |rgba: &[u8], x: usize, y: usize| -> [u8; 4] {
+            let i = (y * 32 + x) * 4;
+            [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+        };
+        assert_eq!(TrayBatteryTheme::parse("badge"), TrayBatteryTheme::Badge);
+        let dark = render_battery_rgba(69, false, TrayBatteryTheme::Badge, 15, false);
+        assert_eq!(px_at(&dark, 2, 16), [244, 244, 248, 255]);
+        assert_eq!(px_at(&dark, 30, 16), [128, 132, 142, 255]);
+        assert_eq!(px_at(&dark, 8, 8), [24, 24, 28, 255]);
+        assert_eq!(px_at(&dark, 22, 8), [24, 24, 28, 255]);
+        assert_eq!(px_at(&dark, 0, 6)[3], 0);
+        let light = render_battery_rgba(69, false, TrayBatteryTheme::Badge, 15, true);
+        assert_eq!(px_at(&light, 2, 16), [40, 42, 50, 255]);
+        assert_eq!(px_at(&light, 8, 8), [255, 255, 255, 255]);
+        assert_eq!(px_at(&light, 22, 8), [24, 24, 28, 255]);
+        let low = render_battery_rgba(15, false, TrayBatteryTheme::Badge, 15, false);
+        assert_eq!(px_at(&low, 2, 16), [239, 68, 68, 255]);
+        assert_eq!(px_at(&low, 30, 16), [153, 27, 27, 255]);
+        let charging = render_battery_rgba(15, true, TrayBatteryTheme::Badge, 15, false);
+        assert_eq!(px_at(&charging, 2, 16), [52, 211, 153, 255]);
+        let native = render_badge_rgba(69, false, 15, false, 1);
+        assert_eq!(native.len(), 16 * 16 * 4);
+        let px16 = |x: usize, y: usize| -> [u8; 4] { let i = (y * 16 + x) * 4; [native[i], native[i + 1], native[i + 2], native[i + 3]] };
+        assert_eq!(px16(1, 8), [244, 244, 248, 255]);
+        assert_eq!(px16(14, 8), [128, 132, 142, 255]);
+        assert_eq!(px16(4, 4), [24, 24, 28, 255]);
+    }
+
+    #[test]
+    fn outline_charging_bolt_contrasts_on_both_filled_and_empty_interior() {
+        let px_at = |rgba: &[u8], x: usize, y: usize| -> [u8; 4] {
+            let i = (y * 32 + x) * 4;
+            [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+        };
+        let white = [255, 255, 255, 255];
+        let dark = [24, 24, 28, 255];
+
+        // Minimal on dark taskbar at 29%: bolt sits in empty interior -> white (not dark-on-dark).
+        let min_dark_low = render_battery_rgba(29, true, TrayBatteryTheme::Minimal, 15, false);
+        assert_eq!(px_at(&min_dark_low, 14, 15), white);
+
+        // Minimal on dark taskbar at 50%: fill ends at x=14 -> left bolt pixel is dark on white fill, right is white on empty.
+        let min_dark_mid = render_battery_rgba(50, true, TrayBatteryTheme::Minimal, 15, false);
+        assert_eq!(px_at(&min_dark_mid, 12, 15), dark);
+        assert_eq!(px_at(&min_dark_mid, 15, 15), white);
+
+        // Minimal on dark taskbar at 100%: bolt is dark on white fill.
+        let min_dark_full = render_battery_rgba(100, true, TrayBatteryTheme::Minimal, 15, false);
+        assert_eq!(px_at(&min_dark_full, 14, 15), dark);
+
+        // Minimal on light taskbar at 29% -> dark on empty; at 100% -> white on dark fill.
+        let min_light_low = render_battery_rgba(29, true, TrayBatteryTheme::Minimal, 15, true);
+        assert_eq!(px_at(&min_light_low, 14, 15), dark);
+        let min_light_full = render_battery_rgba(100, true, TrayBatteryTheme::Minimal, 15, true);
+        assert_eq!(px_at(&min_light_full, 14, 15), white);
+
+        // Classic on light taskbar at 29%: empty interior gets dark bolt instead of white-on-light.
+        let classic_light_low = render_battery_rgba(29, true, TrayBatteryTheme::Classic, 15, true);
+        assert_eq!(px_at(&classic_light_low, 14, 15), dark);
+        let classic_light_full = render_battery_rgba(100, true, TrayBatteryTheme::Classic, 15, true);
+        assert_eq!(px_at(&classic_light_full, 14, 15), white);
     }
 }

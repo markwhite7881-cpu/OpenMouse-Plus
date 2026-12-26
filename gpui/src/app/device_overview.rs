@@ -1,5 +1,5 @@
 //! A device's Overview tab: the settings changed most, what the mouse says
-//! about itself, and its battery over this session. Only what the mouse reports
+//! about itself, and its battery history. Only what the mouse reports
 //! is shown.
 
 use crate::app::widgets::ui_text;
@@ -77,7 +77,13 @@ impl AppView {
             facts.push(("Connection", connection.clone()));
         }
         if let Some(battery) = r.battery {
-            let charging = if r.charging { " · charging" } else { "" };
+            let charging = if r.full {
+                super::battery::label(" · fully charged", " · заряжено")
+            } else if r.charging {
+                super::battery::label(" · charging", " · идёт зарядка")
+            } else {
+                ""
+            };
             facts.push(("Battery", format!("{battery:.0}%{charging}")));
         }
         if r.polling_rates.is_empty() {
@@ -117,7 +123,7 @@ impl AppView {
         }
 
         if r.battery.is_some() {
-            col = col.child(self.motion.row(self.render_battery_graph(key, r.charging, cx)));
+            col = col.child(self.motion.row(self.render_battery_graph(key, r, cx)));
         }
 
         if self.devices.writing.is_some() && self.settings.instant_apply {
@@ -143,7 +149,6 @@ impl AppView {
             rows.push(div().child(self.render_control(picker, cx)));
         } else if let (Some(current), Some(c)) = (r.dpi.filter(|d| *d > 0.0), &r.controls) {
             let (min, max, step) = (c.dpi.min, c.dpi.max, c.dpi.step.max(1.0));
-            let options = c.dpi.options.clone();
             let shown = self.devices.dpi_pending.or(staged.dpi).unwrap_or(current);
             let cur_y = r.dpi_y.unwrap_or(current);
             let set = move |this: &mut Self, x: f64, cx: &mut Context<Self>| {
@@ -151,15 +156,9 @@ impl AppView {
                 this.edit_dpi(x, y, cx);
             };
             let nudge = |id: &'static str, label: &'static str, by: f64, cx: &mut Context<Self>| {
-                let options = options.clone();
                 Button::new(id).compact().label(ui_text(label)).on_click(cx.listener(move |this, _, _, cx| {
                     let from = this.devices.dpi_pending.or(this.devices.staged.dpi).unwrap_or(current);
-                    let next = if by > 0.0 {
-                        options.iter().copied().find(|o| *o > from).unwrap_or(from + by)
-                    } else {
-                        options.iter().rev().copied().find(|o| *o < from).unwrap_or(from + by)
-                    }
-                    .clamp(min, max);
+                    let next = this.dpi_bounds().map_or(from + by, |b| b.nudge(from, by)).clamp(min, max);
                     if this.settings.instant_apply && this.editing_profile().is_none() && this.locked_game().is_none() {
                         this.devices.dpi_pending = Some(next);
                     }
@@ -181,7 +180,7 @@ impl AppView {
                 )
                 .child(nudge("overview-dpi-up", "+", step, cx));
             let mut presets = segmented(cx);
-            for preset in c.dpi_presets.iter().copied().filter(|p| *p >= min && *p <= max).take(6) {
+            for preset in c.dpi_presets.iter().copied().filter(|p| *p >= min && *p <= max && (c.dpi.options.is_empty() || c.dpi.options.contains(p))).take(6) {
                 presets = presets.child(self.chip(
                     format!("overview-dpi-{preset}"),
                     format!("{preset:.0}"),

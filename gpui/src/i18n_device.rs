@@ -1524,6 +1524,7 @@ const MESSAGES: &[(&str, &str)] = &[
     ("Good placement (direct on {}). For lowest possible jitter, consider moving {} to a Chipset port.", "Хорошее подключение (напрямую к {}). Для минимального джиттера перенесите {} на порт чипсета."),
     ("Original {} settings could not be confirmed. Reconnect the keyboard and check its settings. {}", "Не удалось подтвердить исходные настройки ({}). Переподключите клавиатуру и проверьте настройки. {}"),
     ("Filters out physical switch bounce (0-{} ms). Higher is steadier, slightly more click lag.", "Подавляет дребезг контактов (0–{} мс). Большее значение повышает стабильность, но увеличивает задержку."),
+    ("Connected through {} USB hub{} (external or onboard motherboard hub; adds hop latency & shares hub bandwidth)", "Через концентраторы USB (встроенные или внешние) — {}{}. Дополнительная задержка и общая полоса."),
     ("Connected through {} external USB hub{} (adds hop latency & shares hub bandwidth)", "Через внешние концентраторы USB: {}{} (дополнительная задержка и общая полоса)"),
     ("Move {} (isochronous audio/video) from CPU Direct Root Port {} → open Chipset {}.", "Перенесите {} (изохронное аудио или видео) с корневого порта ЦП {} на свободный порт чипсета {}."),
     ("Assign {} {} on the Keys tab. All keys assigned to this slot use its settings.", "На вкладке «Клавиши» назначьте {} {}. Для всех клавиш этой ячейки используются одни настройки."),

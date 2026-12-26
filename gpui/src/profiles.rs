@@ -18,6 +18,10 @@ pub struct GameProfile {
     /// Kept locally with the game and mouse; never sent as a device command.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turnscale_gain: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turnscale_check: Option<crate::turnscale_check::Check>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub turnscale_skip: bool,
     #[serde(default)]
     pub dpi: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -35,14 +39,26 @@ pub struct GameProfile {
     /// Optional lighting override (same shape `writeLighting` takes).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lighting: Option<Value>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub button_macros: crate::macro_runner::Macros,
+    /// Optional Windows OS mouse pointer speed override (`1..=20`, default `10`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pointer_speed: Option<u8>,
     /// Push this profile the moment the game is detected running.
     #[serde(default)]
     pub auto_apply: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub focus_only: bool,
 }
 
 impl GameProfile {
-    /// True if the profile overrides at least one setting.
-    pub fn is_meaningful(&self) -> bool {
+    /// Whether an automatic profile is eligible for the game's current focus.
+    pub fn in_force(&self, running: bool, focused: bool) -> bool {
+        running && (!self.focus_only || focused || !crate::proc::knows_focus())
+    }
+
+    /// True if the profile writes at least one HID setting to the mouse.
+    pub fn has_device_overrides(&self) -> bool {
         self.dpi.is_some()
             || self.dpi_y.is_some()
             || self.polling.is_some()
@@ -50,6 +66,10 @@ impl GameProfile {
             || self.surface.is_some()
             || !self.controls.is_empty()
             || self.lighting.is_some()
+    }
+
+    pub fn is_meaningful(&self) -> bool {
+        self.has_device_overrides() || !self.button_macros.is_empty() || self.pointer_speed.is_some()
     }
 
     /// Short summary of what the profile changes, for notifications.
@@ -70,6 +90,10 @@ impl GameProfile {
         if let Some(surface) = &self.surface {
             parts.push(format!("surface {surface}"));
         }
+        if let Some(speed) = self.pointer_speed {
+            let speed = crate::pointer_speed::clamp(speed);
+            parts.push(crate::ui_format!("pointer speed {speed}/20", "скорость указателя {speed}/20"));
+        }
         let extra = self.controls.len() + usize::from(self.lighting.is_some());
         if extra > 0 {
             if parts.is_empty() {
@@ -81,6 +105,9 @@ impl GameProfile {
             } else {
                 parts.push(format!("+{extra} more"));
             }
+        }
+        if !self.button_macros.is_empty() {
+            parts.push(crate::ui_format!("button macros", "макросы кнопок"));
         }
         parts.into_iter().map(|part| crate::i18n::tr(&part)).collect::<Vec<_>>().join(", ")
     }
@@ -134,7 +161,9 @@ impl<'de> Deserialize<'de> for Profiles {
         let mut out = BTreeMap::new();
         for (game, entry) in raw {
             let Some(object) = entry.as_object() else { continue };
-            let legacy = ["dpi", "polling", "lod", "surface", "auto_apply"].iter().any(|k| object.contains_key(*k));
+            let legacy = ["dpi", "polling", "lod", "surface", "pointer_speed", "auto_apply"]
+                .iter()
+                .any(|k| object.contains_key(*k));
             let per_device: BTreeMap<String, GameProfile> = if legacy {
                 serde_json::from_value::<GameProfile>(entry.clone())
                     .map(|p| BTreeMap::from([(ANY_DEVICE.to_string(), p)]))
@@ -171,9 +200,18 @@ fn save_json(path: Option<PathBuf>, value: &impl Serialize) -> std::io::Result<(
 
 static RESTORES: std::sync::Mutex<Option<BTreeMap<String, GameProfile>>> = std::sync::Mutex::new(None);
 
+pub const HOST_PROFILE: &str = "@host";
+
 pub fn restores() -> BTreeMap<String, GameProfile> {
     let mut held = RESTORES.lock().unwrap_or_else(|e| e.into_inner());
-    held.get_or_insert_with(|| restores_path().and_then(|p| crate::settings::read_json(&p)).unwrap_or_default()).clone()
+    held.get_or_insert_with(|| restorable(restores_path().and_then(|p| crate::settings::read_json(&p)).unwrap_or_default())).clone()
+}
+
+fn restorable(mut all: BTreeMap<String, GameProfile>) -> BTreeMap<String, GameProfile> {
+    for restore in all.values_mut() {
+        restore.controls.retain(|id, value| !(id.starts_with("logi.button.") && matches!(value.as_str(), Some("Macro" | "Custom"))));
+    }
+    all
 }
 
 pub fn set_restore(device: &str, restore: Option<GameProfile>) {
@@ -184,6 +222,27 @@ pub fn set_restore(device: &str, restore: Option<GameProfile>) {
     };
     let _ = save_json(restores_path(), &all);
     *RESTORES.lock().unwrap_or_else(|e| e.into_inner()) = Some(all);
+}
+
+fn host_path() -> Option<PathBuf> {
+    dirs::config_dir().map(|dir| dir.join("openmouse").join("host-settings.json"))
+}
+
+static HOST: std::sync::Mutex<Option<BTreeMap<String, GameProfile>>> = std::sync::Mutex::new(None);
+
+pub fn host_settings() -> BTreeMap<String, GameProfile> {
+    let mut held = HOST.lock().unwrap_or_else(|e| e.into_inner());
+    held.get_or_insert_with(|| host_path().and_then(|p| crate::settings::read_json(&p)).unwrap_or_default()).clone()
+}
+
+pub fn set_host_setting(device: &str, settings: Option<GameProfile>) {
+    let mut all = host_settings();
+    match settings {
+        Some(s) => all.insert(device.to_string(), s),
+        None => all.remove(device),
+    };
+    let _ = save_json(host_path(), &all);
+    *HOST.lock().unwrap_or_else(|e| e.into_inner()) = Some(all);
 }
 
 impl GameProfile {
@@ -197,6 +256,7 @@ impl GameProfile {
             self.controls.entry(id.clone()).or_insert_with(|| value.clone());
         }
         self.lighting = self.lighting.or_else(|| other.lighting.clone());
+        self.pointer_speed = self.pointer_speed.or(other.pointer_speed);
         self
     }
 }
@@ -235,6 +295,10 @@ impl Profiles {
         self.0.get(game_id).is_some_and(|per| per.values().any(GameProfile::is_meaningful))
     }
 
+    pub fn has_macros(&self) -> bool {
+        self.0.values().flat_map(BTreeMap::values).any(|p| !p.button_macros.is_empty())
+    }
+
     /// True if any device's profile for the game applies on launch.
     pub fn any_auto(&self, game_id: &str) -> bool {
         self.0.get(game_id).is_some_and(|per| per.values().any(|p| p.auto_apply && p.is_meaningful()))
@@ -242,7 +306,7 @@ impl Profiles {
 
     /// Stores `profile` for the device, or drops it when it no longer does
     pub fn set(&mut self, game_id: &str, device: &str, profile: GameProfile, inherits_legacy: bool) {
-        if profile.is_meaningful() || profile.auto_apply {
+        if profile.is_meaningful() || profile.auto_apply || profile.turnscale_skip {
             let per = self.0.entry(game_id.to_string()).or_default();
             per.insert(device.to_string(), profile);
             if inherits_legacy {
@@ -272,8 +336,44 @@ impl Profiles {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_focus_only_profile_holds_only_while_its_game_is_in_front() {
+        let plain = GameProfile::default();
+        let focus = GameProfile { focus_only: true, ..Default::default() };
+        assert!(plain.in_force(true, false));
+        assert!(!plain.in_force(false, true));
+        assert!(focus.in_force(true, true));
+        assert_eq!(focus.in_force(true, false), !crate::proc::knows_focus());
+        assert!(!serde_json::to_string(&plain).unwrap().contains("focus_only"));
+    }
+
     fn dpi(v: f64) -> GameProfile {
         GameProfile { dpi: Some(v), ..Default::default() }
+    }
+
+    #[test]
+    fn a_saved_button_that_only_says_macro_is_dropped_so_it_cannot_block_the_rest() {
+        let stored = r#"{"m":{"controls":{"logi.button.primary.3":"Macro","logi.button.primary.4":"Custom","logi.button.primary.2":"Back","logi.button.primary.5":{"sector":1,"raw":[0,6,0,0]}}},"n":{"controls":{"logi.button.primary.3":"Macro"}}}"#;
+        let all = restorable(serde_json::from_str(stored).unwrap());
+        assert_eq!(all["m"].controls.keys().collect::<Vec<_>>(), ["logi.button.primary.2", "logi.button.primary.5"]);
+        assert!(!all["n"].is_meaningful());
+    }
+
+    #[test]
+    fn old_profiles_without_button_macros_still_load() {
+        let p: GameProfile = serde_json::from_str(r#"{"dpi": 800, "auto_apply": true}"#).unwrap();
+        assert!(p.button_macros.is_empty());
+        assert_eq!(p.dpi, Some(800.0));
+    }
+
+    #[test]
+    fn a_profile_with_only_macros_is_kept() {
+        let m = crate::macro_runner::TakeoverMacro { steps: vec![], mode: crate::macro_runner::player::Mode::Once, hold: vec![], release: vec![] };
+        let p = GameProfile { button_macros: [(0x00c3, m)].into(), ..Default::default() };
+        assert!(p.is_meaningful());
+        assert_eq!(p.describe(), "button macros");
+        let back: GameProfile = serde_json::from_value(serde_json::to_value(&p).unwrap()).unwrap();
+        assert_eq!(back.button_macros.len(), 1);
     }
 
     #[test]
@@ -360,6 +460,35 @@ mod tests {
         ps.set("cs2", "046d:c54d", dpi(400.0), false);
         let back: Profiles = serde_json::from_str(&serde_json::to_string(&ps).unwrap()).unwrap();
         assert_eq!(back.get("cs2", "046d:c54d").unwrap().dpi, Some(400.0));
+    }
+
+    #[test]
+    fn pointer_speed_only_profile_is_meaningful_and_merges_restore_baseline() {
+        let speed_only = GameProfile { pointer_speed: Some(6), ..Default::default() };
+        assert!(speed_only.is_meaningful());
+        assert!(!speed_only.has_device_overrides());
+        assert_eq!(speed_only.to_js(), json!({"autoApply": false}));
+        assert_eq!(speed_only.describe(), "pointer speed 6/20");
+
+        let combined = GameProfile { dpi: Some(800.0), pointer_speed: Some(12), ..Default::default() };
+        assert!(combined.has_device_overrides());
+        assert_eq!(combined.describe(), "800 DPI, pointer speed 12/20");
+
+        // Serialization omits `pointer_speed` when unset and preserves it when set.
+        assert!(!serde_json::to_string(&dpi(800.0)).unwrap().contains("pointer_speed"));
+        let back: GameProfile = serde_json::from_str(&serde_json::to_string(&speed_only).unwrap()).unwrap();
+        assert_eq!(back.pointer_speed, Some(6));
+
+        // Old JSON without `pointer_speed` loads cleanly with `None`.
+        let old: GameProfile = serde_json::from_str(r#"{"dpi": 1600}"#).unwrap();
+        assert_eq!(old.pointer_speed, None);
+
+        // `or` keeps the original pre-game baseline speed when layering snapshots.
+        let baseline = GameProfile { pointer_speed: Some(10), ..Default::default() };
+        let later = GameProfile { dpi: Some(800.0), pointer_speed: Some(6), ..Default::default() };
+        let merged = baseline.or(&later);
+        assert_eq!(merged.pointer_speed, Some(10));
+        assert_eq!(merged.dpi, Some(800.0));
     }
 
     #[test]

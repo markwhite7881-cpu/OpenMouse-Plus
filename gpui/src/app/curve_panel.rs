@@ -1,7 +1,5 @@
-//! Sensitivity (acceleration) curves: a graph beside a speed and gain table,
-//! edited freely and written to the mouse in one go with Apply. Used for
-//! Keychron's dynamic sensitivity and WALLHACK's custom curve, whose controls
-//! come from the shared JS one per number.
+//! Mouse sensitivity and keyboard response curves share a graph and a table.
+//! Apply writes all points together, in the units the driver reports.
 
 use crate::app::widgets::ui_text;
 use super::*;
@@ -9,10 +7,11 @@ use crate::hid::{ControlSpec, Section};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 
 /// Section titles drawn this way, with the control each writes its curve to.
-const CURVES: [(&str, &str); 3] = [
-    ("Dynamic sensitivity", "keychron.curve"),
-    ("Acceleration curve", "x.wall.curve"),
-    ("WLMouse · Dynamic DPI", "wl.curve"),
+const CURVES: [(&str, &str, &str, &str); 4] = [
+    ("Dynamic sensitivity", "keychron.curve", "Speed (IPS)", "Gain"),
+    ("Acceleration curve", "x.wall.curve", "Speed (IPS)", "Gain"),
+    ("WLMouse · Dynamic DPI", "wl.curve", "Speed (IPS)", "Gain"),
+    ("Response curve", "keychron.kb.curve", "Travel (0.1 mm)", "Output"),
 ];
 const GRAPH_HEIGHT: f32 = 200.0;
 
@@ -34,7 +33,7 @@ struct Limits {
 }
 
 pub(super) fn is_curve(section: &Section) -> bool {
-    CURVES.iter().any(|(title, _)| *title == section.title)
+    CURVES.iter().any(|(title, ..)| *title == section.title)
         && section.controls.iter().any(|c| c.id.contains("point/0/") || c.id.contains("curve.0."))
 }
 
@@ -54,7 +53,7 @@ fn number(value: &serde_json::Value) -> String {
 }
 
 /// The typed curve, or why it cannot be written.
-fn parse(typed: &[(String, String)], speed: (f64, f64), gain: (f64, f64)) -> Result<Vec<(f64, f64)>, String> {
+fn parse(typed: &[(String, String)], speed: (f64, f64), gain: (f64, f64), keyboard: bool) -> Result<Vec<(f64, f64)>, String> {
     let mut out: Vec<(f64, f64)> = Vec::new();
     for (i, (s, g)) in typed.iter().enumerate() {
         let point = i + 1;
@@ -66,14 +65,25 @@ fn parse(typed: &[(String, String)], speed: (f64, f64), gain: (f64, f64)) -> Res
                 .filter(|n| (min..=max).contains(n))
                 .ok_or_else(|| crate::ui_format!("Point {point}: {what} must be between {min} and {max}.", "Точка {point}: значение «{what}» должно быть в пределах от {min} до {max}.", what = crate::i18n::tr(&what.to_string())))
         };
-        let s = read(s, "speed", speed)?;
+        let s = read(s, if keyboard { "Travel (0.1 mm)" } else { "speed" }, speed)?;
+        let g = read(g, if keyboard { "Output" } else { "gain" }, gain)?;
+        if keyboard {
+            if s.fract() != 0.0 || g.fract() != 0.0 {
+                return Err(crate::ui_format!("Point {point} needs whole numbers for travel and output.", "В точке {point} ход и выход задаются целыми числами."));
+            }
+            if out.last().is_some_and(|(before, _)| s < *before) {
+                return Err(crate::ui_format!("Point {point} must have at least as much travel as the preceding point.", "В точке {point} ход должен быть не меньше, чем в предыдущей."));
+            }
+            out.push((s, g));
+            continue;
+        }
         if s.fract() != 0.0 {
             return Err(crate::ui_format!("Point {point}: speed must be a whole number.", "Точка {point}: скорость должна быть целым числом."));
         }
         if out.last().is_some_and(|(before, _)| s <= *before) {
             return Err(crate::ui_format!("Point {point}: speed must be higher than the point before.", "Точка {point}: скорость должна быть выше, чем у предыдущей точки."));
         }
-        out.push((s, read(g, "gain", gain)?));
+        out.push((s, g));
     }
     Ok(out)
 }
@@ -140,7 +150,10 @@ impl AppView {
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
         let pairs = points(section);
-        let write_id = CURVES.iter().find(|(title, _)| *title == section.title).map_or("", |(_, id)| id);
+        let (write_id, x_heading, y_heading) = CURVES
+            .iter()
+            .find(|(title, ..)| *title == section.title)
+            .map_or(("", "", ""), |(_, id, x, y)| (*id, *x, *y));
         let enabled = section.controls.iter().find(|c| c.id.ends_with("/enabled") || c.id == "x.wall.speed");
         let mode = section.controls.iter().find(|c| c.id.ends_with("/mode"));
         // Keychron's presets fix the points; only its custom curve is editable.
@@ -180,7 +193,7 @@ impl AppView {
         };
         let speed = limits(pairs.first().map(|(s, _)| *s), 200.0);
         let gain = limits(pairs.first().map(|(_, g)| *g), 3.5);
-        let curve = parse(&typed, (speed.min, speed.max), (gain.min, gain.max));
+        let curve = parse(&typed, (speed.min, speed.max), (gain.min, gain.max), write_id == "keychron.kb.curve");
         // While the typing is invalid the graph keeps showing the mouse's curve.
         let drawn = curve.clone().unwrap_or_else(|_| {
             pairs.iter().map(|(s, g)| (s.current.as_f64().unwrap_or(0.0), g.current.as_f64().unwrap_or(0.0))).collect()
@@ -192,7 +205,7 @@ impl AppView {
             .flex_col()
             .gap_1p5()
             .w(px(260.))
-            .child(h_flex().gap_2().child(heading("Speed (IPS)")).child(heading("Gain")));
+            .child(h_flex().gap_2().child(heading(x_heading)).child(heading(y_heading)));
         for [s, g] in &editor.inputs {
             let boxed = |state: &Entity<InputState>| div().flex_1().min_w_0().child(Input::new(state).disabled(!editable));
             table = table.child(h_flex().gap_2().child(boxed(s)).child(boxed(g)));
@@ -236,9 +249,10 @@ fn curve_graph(points: Vec<(f64, f64)>, speed_max: f64, gain_max: f64, cx: &App)
     let muted = cx.theme().muted_foreground;
     let line = cx.theme().primary;
     let grid = Hsla { a: 0.35, ..cx.theme().border };
-    // Whole gains, and the top.
-    let mut marks: Vec<f64> = (0..=gain_max.floor() as i64).map(|n| n as f64).collect();
-    if gain_max.fract() != 0.0 {
+    // Keep the final ticks distinct on the 0–127 keyboard scale.
+    let step = if gain_max > 10.0 { (gain_max / 4.0).ceil() } else { 1.0 };
+    let mut marks: Vec<f64> = (0..=(gain_max / step).floor() as i64).map(|n| n as f64 * step).collect();
+    if marks.last() != Some(&gain_max) {
         marks.push(gain_max);
     }
     let labels = marks.iter().map(|mark| {
@@ -294,7 +308,7 @@ mod tests {
 
     #[test]
     fn curves_must_rise_in_speed_and_stay_in_range() {
-        let ok = parse(&typed(&[("0", "1"), (" 10 ", "1,5")]), (0.0, 200.0), (0.0, 3.5)).unwrap();
+        let ok = parse(&typed(&[("0", "1"), (" 10 ", "1,5")]), (0.0, 200.0), (0.0, 3.5), false).unwrap();
         assert_eq!(ok, [(0.0, 1.0), (10.0, 1.5)]);
         for bad in [
             [("0", "1"), ("0", "1")],
@@ -304,7 +318,16 @@ mod tests {
             [("0", "1"), ("10.5", "1")],
             [("0", "1"), ("", "1")],
         ] {
-            assert!(parse(&typed(&bad), (0.0, 200.0), (0.0, 3.5)).is_err(), "{bad:?}");
+            assert!(parse(&typed(&bad), (0.0, 200.0), (0.0, 3.5), false).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn keyboard_response_uses_whole_tenths_and_seven_bit_output() {
+        let check = |points: &[(&str, &str)]| parse(&typed(points), (0., 40.), (0., 127.), true);
+        assert!(check(&[("0", "0"), ("10", "20"), ("10", "60"), ("40", "127")]).is_ok());
+        assert!(check(&[("10", "20"), ("9", "60")]).is_err());
+        assert!(check(&[("10", "1.5")]).is_err());
+        assert!(check(&[("0", "128")]).is_err());
     }
 }

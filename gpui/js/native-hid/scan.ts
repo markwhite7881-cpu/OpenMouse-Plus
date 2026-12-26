@@ -16,9 +16,10 @@
 // apply.mjs uses.
 
 import type { MouseStatus } from "@openmouse/protocol/drivers/mouse-types";
-import { allKnownVendorIds, candidatesForDevice } from "./brands";
-import { listHidInterfaces, TauriHidDevice, type HidInterfaceInfo } from "./tauri-hid-device";
+import { allKnownVendorIds, candidatesForDevice, createCandidateClient, displayBrand, pruneRetainedClients, type SupportedClient } from "./brands";
+import { listHidInterfaces, type HidInterfaceInfo } from "./tauri-hid-device";
 import { withHidOpenLock } from "./hid-open-lock";
+import { silentKeychronReceiverError } from "./keychron-receiver";
 
 // `open()` never touches the wire (see TauriHidDevice.open()/LogitechHidppClient.open())
 // - it just claims the HID handle and registers a listener - so it has no
@@ -57,10 +58,25 @@ const OPEN_TIMEOUT_MS = 3000;
 // connect attempt, not tuned to either one alone.
 const READ_STATUS_TIMEOUT_MS = 120000;
 
+// X11 wired (0xfa55) and receiver (0xfa60); the R1 (0xfa61) uses another DPI table.
+const ATTACK_SHARK_VENDOR_ID = 0x1d57;
+const X11_DPI_PRODUCT_IDS = new Set([0xfa55, 0xfa60]);
+
+/** The receiver pid is shared with GearHub and R1 units, so the driver's own family decides. */
+export function readsX11Configuration(info: HidInterfaceInfo, client: SupportedClient): boolean {
+  if (info.vendorId !== ATTACK_SHARK_VENDOR_ID || !X11_DPI_PRODUCT_IDS.has(info.productId)) {
+    return false;
+  }
+  const family = (client as unknown as { family?: unknown }).family;
+  if (typeof family === "string") return family === "1d57-x11";
+  return client.constructor.name === "AttackSharkHidClient";
+}
+
 export interface CandidateInterface {
   info: HidInterfaceInfo;
   /** Brand(s) whose driver(s) might answer on this interface. */
   brands: string[];
+  displayBrand?: string;
 }
 
 export interface ConnectedDevice {
@@ -97,12 +113,14 @@ let lastUnmatchedSignature: string | null = null;
  */
 export async function listCandidateInterfaces(): Promise<CandidateInterface[]> {
   const interfaces = await listHidInterfaces(allKnownVendorIds());
+  pruneRetainedClients(new Map(interfaces.map((info) => [info.key, info.connectionToken ?? ""])));
   const matched: CandidateInterface[] = [];
   const unmatched: string[] = [];
   for (const info of interfaces) {
-    const brands = [...new Set(candidatesForDevice(info).map((candidate) => candidate.brand))];
-    if (brands.length > 0) {
-      matched.push({ info, brands });
+    const candidates = candidatesForDevice(info);
+    if (candidates.length > 0) {
+      const brands = [...new Set(candidates.map((candidate) => candidate.brand))];
+      matched.push({ info, brands, displayBrand: displayBrand(info, candidates[0]) });
     } else {
       const pages = (info.collections ?? [])
         .map((c) => `0x${c.usagePage.toString(16)}:0x${c.usage.toString(16)}`)
@@ -137,24 +155,97 @@ export async function listCandidateInterfaces(): Promise<CandidateInterface[]> {
  * until that's understood well enough to hold a connection open safely.
  * Throws with the attempted candidates' errors when none answer.
  */
-export async function connectToInterface(info: HidInterfaceInfo): Promise<ConnectedDevice> {
-  return withHidOpenLock(info.key, () => connectToInterfaceLocked(info));
+export interface ConnectOptions {
+  /**
+   * Whether an X11's full configuration pass (the 0xa0 query handshakes for
+   * the DPI table, polling rate, power and button reports) runs. Background
+   * battery polls pass `false`: on the 2.4 GHz receiver every query is a
+   * gap-spaced feature exchange the mouse must answer, and a scan every few
+   * minutes audibly stalls input (movement and clicks) for seconds at a
+   * time. The plain status read still waits for the receiver's push-only
+   * battery packet, which is all a battery poll needs.
+   */
+  configuration?: boolean;
 }
 
-async function connectToInterfaceLocked(info: HidInterfaceInfo): Promise<ConnectedDevice> {
+export async function connectToInterface(info: HidInterfaceInfo, options?: ConnectOptions): Promise<ConnectedDevice> {
+  return withHidOpenLock(info.key, () => connectToInterfaceLocked(info, options?.configuration ?? true));
+}
+
+/**
+ * A confirmed X11 shows no DPI stages until its configuration is read, so
+ * ask for that pass once on connect. If it fails, fall back to the plain read
+ * and say in the status note what could not be loaded.
+ */
+async function readInitialStatus(
+  info: HidInterfaceInfo,
+  client: SupportedClient,
+  name: string,
+  configuration = true,
+): Promise<MouseStatus> {
+  if (!configuration || !readsX11Configuration(info, client)) {
+    return withTimeout(client.readStatus(), READ_STATUS_TIMEOUT_MS, `${name}.readStatus()`);
+  }
+  try {
+    return await withTimeout(
+      client.readStatus(true),
+      READ_STATUS_TIMEOUT_MS,
+      `${name}.readStatus(true)`,
+    );
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.warn(
+      `[device] ${info.key} (${name}) X11 configuration read-back failed: ${message} - continuing with the plain status read`,
+    );
+    let status: MouseStatus;
+    try {
+      status = await withTimeout(client.readStatus(), READ_STATUS_TIMEOUT_MS, `${name}.readStatus()`);
+    } catch (fallbackError) {
+      const fallbackMessage = fallbackError instanceof Error ? fallbackError.message : String(fallbackError);
+      throw new Error(`${message}; status read without the X11 configuration pass also failed: ${fallbackMessage}`);
+    }
+    // DPI is read first, so stages can survive a later failure.
+    const hasStages = Array.isArray(status.dpiStages) && status.dpiStages.length > 0;
+    const verifiedStages = hasStages && status.ui?.x11ConfigurationAvailable === true;
+    const note = verifiedStages
+      ? "The mouse's full configuration could not be read. Wake it and refresh to load the remaining settings; " +
+        "the DPI stages shown were read back from the mouse."
+      : hasStages
+        ? "The mouse's full configuration could not be read. Wake it and refresh to load the remaining settings; " +
+          "the DPI values shown are defaults, not settings read back from the mouse."
+        : "DPI settings could not be read from the mouse. Wake it and refresh to load its DPI stages; " +
+          "DPI editing stays unavailable until they are read back.";
+    const existing = status.ui?.statusNote;
+    status.ui = { ...status.ui, statusNote: existing ? `${existing} ${note}` : note };
+    return status;
+  }
+}
+
+function dpiOptionsOf(client: SupportedClient): number[] | undefined {
+  try {
+    const options = (client as unknown as { getDpiOptions?: () => unknown }).getDpiOptions?.();
+    return Array.isArray(options) ? options : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function connectToInterfaceLocked(info: HidInterfaceInfo, configuration: boolean): Promise<ConnectedDevice> {
   const attempts: string[] = [];
   const candidates = candidatesForDevice(info);
   if (candidates.length === 0) {
     throw new Error("No driver claims this interface.");
   }
   for (const candidate of candidates) {
-    const device = new TauriHidDevice(info, candidate.preferredCollection);
-    const client = candidate.create(device);
+    const client = createCandidateClient(info, candidate);
     if (!client) continue;
     const name = client.constructor.name || candidate.brand;
     try {
       await withTimeout(client.open(), OPEN_TIMEOUT_MS, `${name}.open()`);
-      const status = await withTimeout(client.readStatus(), READ_STATUS_TIMEOUT_MS, `${name}.readStatus()`);
+      const status = await readInitialStatus(info, client, name, configuration);
+      const silentReceiver = silentKeychronReceiverError(info, status);
+      if (silentReceiver) throw new Error(silentReceiver);
+      if (candidate.brand !== "Logitech") Object.assign(status, { dpiOptions: dpiOptionsOf(client) });
       await client.close().catch(() => undefined);
       return { key: info.key, brand: candidate.brand, status, driver: name };
     } catch (error) {
